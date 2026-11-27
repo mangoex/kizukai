@@ -319,11 +319,12 @@ describe('TDD Suite: Propuesta de Mejoras MVP Alejandra Monge (Noviembre 2026)',
       const coordinatorQueues = (mobileEngine as any).COORDINATOR_QUEUES;
       expect(coordinatorQueues).toBeDefined();
       expect(Array.isArray(coordinatorQueues)).toBe(true);
-      expect(coordinatorQueues).toHaveLength(4);
+      expect(coordinatorQueues).toHaveLength(5);
 
       const labels = coordinatorQueues.map((q: any) => q.label);
       expect(labels).toContain('Pendientes de revisión técnica');
       expect(labels).toContain('Pendientes de asignar mentor');
+      expect(labels).toContain('Por documentar');
       expect(labels).toContain('Sin avances en más de 7 días');
       expect(labels).toContain('Grupo 2026');
     });

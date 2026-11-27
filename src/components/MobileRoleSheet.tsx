@@ -30,7 +30,7 @@ export const MobileRoleSheet: React.FC<MobileRoleSheetProps> = ({
       case 'PARTICIPANT':
         return 'Registra iniciativas K0-K3 con Cero Inversión, ejecuta tareas en Gemba y carga evidencias corregidas v2.0.';
       case 'MENTOR':
-        return 'Valida planes de trabajo (máx. 8 semanas / 56 días), audita en Gemba con checklist 5S y firma digitalmente.';
+        return 'Valida planes de trabajo (máx. 8 semanas / 56 días), revisa evidencias y evalúa resultados K3 con retroalimentación.';
       case 'COORDINATOR':
         return 'Aplica filtro técnico de aprobación/rechazo, asigna mentores y vigila metas de cohorte y alertas de estancamiento.';
       case 'CONSULTANT':

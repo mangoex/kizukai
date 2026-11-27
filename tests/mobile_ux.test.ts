@@ -58,7 +58,7 @@ describe("Mobile Web App UX Engine — Especificación SBD CA-MOB-01 a CA-MOB-05
     expect(participant.modeTitle).toBe("Modo Gemba Express");
     expect(participant.allowQuickCardActions).toBe(true);
 
-    expect(mentor.modeTitle).toBe("Modo Gemba Walk & 5S");
+    expect(mentor.modeTitle).toBe("Modo Gemba Walk & Evaluación");
     expect(mentor.quickPills.length).toBeGreaterThanOrEqual(3);
 
     expect(coordinator.modeTitle).toBe("Modo Revisión & Asignación");
@@ -161,7 +161,7 @@ describe("Mobile Web App UX Engine — Especificación SBD CA-MOB-01 a CA-MOB-05
     expect(planAction.isAvailable).toBe(true);
 
     const evalAction = getMobileQuickActionForInitiative("MENTOR", "POR_EVALUAR");
-    expect(evalAction.actionCode).toBe("FIRMAR_5S_Y_APROBAR_K3");
+    expect(evalAction.actionCode).toBe("EVALUAR_Y_APROBAR_K3");
     expect(evalAction.requiresConfirmationSheet).toBe(true);
   });
 

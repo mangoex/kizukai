@@ -118,7 +118,7 @@ export const DEMO_PROFILES: DemoProfile[] = [
   },
   {
     user: DEMO_USERS.roberto_mentor,
-    description: 'Mentor de Mejora Senior | Auditor Gemba 5S y validación técnica',
+    description: 'Mentor de Mejora Senior | Validación de planes de trabajo y evaluación K3',
     requiresMfa: false,
     tag: 'Mentor 2 (ORG-A)'
   },
@@ -558,13 +558,51 @@ export const INITIAL_INITIATIVES: Initiative[] = [
     evidences: [
       {
         id: 'ev-701',
+        title: 'Medición de velocidad de aire con anemómetro',
+        type: 'MEDICION_GEMBA',
+        version: 'v1.0',
+        status: 'ACTIVA',
+        urlOrDescription: 'Registro de velocidades antes del ajuste en túnel.',
+        uploadedBy: 'Juan Pérez',
+        uploadedAt: '2026-10-15T10:00:00Z',
+        taskId: 'tsk-701',
+        mediaType: 'TEXT'
+      },
+      {
+        id: 'ev-702',
+        title: 'Boceto de diseño aerodinámico de deflectores',
+        type: 'GRAFICA_CONTROL',
+        version: 'v1.0',
+        status: 'ACTIVA',
+        urlOrDescription: 'Plano a mano alzada con ángulos de álabe.',
+        uploadedBy: 'Juan Pérez',
+        uploadedAt: '2026-10-20T12:00:00Z',
+        taskId: 'tsk-702',
+        mediaType: 'TEXT'
+      },
+      {
+        id: 'ev-703',
+        title: 'Fotografía de instalación y anclaje en túnel',
+        type: 'FOTO_DESPUES',
+        version: 'v1.0',
+        status: 'ACTIVA',
+        urlOrDescription: 'Deflectores reciclados instalados con remaches en lámina.',
+        uploadedBy: 'Juan Pérez',
+        uploadedAt: '2026-10-28T15:00:00Z',
+        taskId: 'tsk-703',
+        mediaType: 'TEXT'
+      },
+      {
+        id: 'ev-704',
         title: 'Medición de espesor de pintura en 30 muestras',
         type: 'MEDICION_GEMBA',
         version: 'v1.0',
         status: 'ACTIVA',
         urlOrDescription: 'Reporte de laboratorio de pintura: Cero defectos por escurrimiento.',
         uploadedBy: 'Juan Pérez',
-        uploadedAt: '2026-11-03T16:30:00Z'
+        uploadedAt: '2026-11-03T16:30:00Z',
+        taskId: 'tsk-704',
+        mediaType: 'TEXT'
       }
     ],
     feedbackList: [],

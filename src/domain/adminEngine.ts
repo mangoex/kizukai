@@ -19,6 +19,7 @@ export interface Organization {
   createdAt: string;
   consultantId?: string;
   consultantName?: string;
+  allowMentorInitialApproval?: boolean;
 }
 
 export interface Department {
@@ -106,36 +107,36 @@ export class AdminEngine {
       code: 'MENTOR',
       name: 'Mentor de Mejora Continua',
       scope: 'Planta / Gemba',
-      description: 'Especialista técnico en piso que acompaña a los proponentes en la formulación de ideas, valida cronogramas (máximo 8 semanas), audita condiciones 5S y certifica resultados K3.',
+      description: 'Especialista técnico en piso que acompaña a los proponentes en la formulación de ideas, valida cronogramas (máximo 8 semanas) y evalúa resultados K3 con retroalimentación.',
       permissions: [
         {
           category: 'Validación Técnica y Cronograma',
           items: [
             'Validación y ajuste de cronogramas de implementación (límite estricto de 8 semanas / 56 días)',
             'Revisión técnica de planes de trabajo y desglose de tareas semanales',
-            'Solicitud de ajustes metodológicos en borradores'
+            'Solicitud de ajustes metodológicos sobre planes o evidencias'
           ]
         },
         {
-          category: 'Auditoría en Gemba y Evaluación K3',
+          category: 'Evaluación de Resultados K3',
           items: [
-            'Inspección presencial en piso y checklist de auditoría 5S',
-            'Firma digital formal de aprobación de proyectos K3',
+            'Revisión de evidencias multimedia vinculadas por acción del plan',
+            'Dictamen y aprobación formal de resultados K3 con retroalimentación obligatoria',
             'Devolución formativa de evidencias con justificación obligatoria (mínimo 20 caracteres)'
           ]
         },
         {
           category: 'Seguimiento Operativo',
           items: [
-            'Bandeja de entregables pendientes de revisión y auditorías programadas',
+            'Bandeja exclusiva de iniciativas asignadas a su cargo y pestaña de Finalizadas',
             'Alertas de aceleración en semanas 6-8 para evitar vencimiento',
-            'Supervisión de iniciativas asignadas en piso'
+            'Supervisión de iniciativas en implementación y por documentar'
           ]
         }
       ],
       keyResponsibilities: [
-        'Verificar en el Gemba que las mejoras se sostengan mediante orden y limpieza 5S.',
         'Asesorar a los proponentes en mediciones antes (K0) y después (K3).',
+        'Validar que cada acción del plan cuente con evidencia clara antes de aprobar K3.',
         'Garantizar que no se incurra en gastos de capital no auditados.'
       ]
     },

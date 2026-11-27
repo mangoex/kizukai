@@ -1,13 +1,20 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Initiative,
   User,
   MethodologicalStep,
-  Gemba5SChecklist,
-  Evidence
+  Evidence,
+  Task
 } from '../types/index.ts';
 import { StorageService } from '../services/storageService.ts';
-import { WORKSPACE_TABS } from '../domain/mobileUxEngine.ts';
+import { MediaStorageService } from '../services/mediaStorage.ts';
+import { DEMO_USERS } from '../data/seedData.ts';
+import {
+  WORKSPACE_TABS,
+  getNextActionDescriptor,
+  getActionConfirmationConfig
+} from '../domain/mobileUxEngine.ts';
+import { ConfirmActionModal } from './ConfirmActionModal.tsx';
 
 interface WorkspaceModalProps {
   initiative: Initiative;
@@ -15,6 +22,91 @@ interface WorkspaceModalProps {
   onClose: () => void;
   onInitiativeUpdated: (updated: Initiative) => void;
 }
+
+const EvidenceMediaPreview: React.FC<{ evidence: Evidence }> = ({ evidence }) => {
+  const [resolvedUrl, setResolvedUrl] = useState<string | null>(evidence.previewUrl || null);
+
+  useEffect(() => {
+    let active = true;
+    let createdObjectUrl: string | null = null;
+
+    if (!evidence.previewUrl && evidence.mediaId) {
+      MediaStorageService.getMediaUrl(evidence.mediaId).then((url) => {
+        if (!active || !url) return;
+        if (url.startsWith('blob:')) {
+          createdObjectUrl = url;
+        }
+        setResolvedUrl(url);
+      });
+    }
+
+    return () => {
+      active = false;
+      if (createdObjectUrl && typeof URL !== 'undefined' && URL.revokeObjectURL) {
+        URL.revokeObjectURL(createdObjectUrl);
+      }
+    };
+  }, [evidence.mediaId, evidence.previewUrl]);
+
+  if (!evidence.fileName && !resolvedUrl) return null;
+
+  const sizeKb = evidence.fileSize ? `${Math.max(1, Math.round(evidence.fileSize / 1024))} KB` : '';
+
+  return (
+    <div style={{
+      marginTop: '0.55rem',
+      padding: '0.6rem',
+      borderRadius: 'var(--kiz-radius-sm)',
+      backgroundColor: 'var(--kiz-surface-subtle)',
+      border: '1px solid var(--kiz-border-subtle)'
+    }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginBottom: resolvedUrl ? '0.45rem' : 0 }}>
+        <span style={{ fontSize: '0.73rem', fontWeight: 700, color: 'var(--kiz-primary)' }}>
+          Archivo ({evidence.mediaType || 'DOCUMENT'}): {evidence.fileName || 'Adjunto'} {sizeKb ? `(${sizeKb})` : ''}
+        </span>
+        {resolvedUrl && (
+          <a
+            href={resolvedUrl}
+            download={evidence.fileName || 'evidencia'}
+            target="_blank"
+            rel="noreferrer"
+            className="kiz-btn kiz-btn-secondary kiz-btn-sm"
+            style={{ fontSize: '0.7rem', padding: '0.2rem 0.5rem', minHeight: 28 }}
+          >
+            Abrir / Descargar
+          </a>
+        )}
+      </div>
+
+      {resolvedUrl && evidence.mediaType === 'IMAGE' && (
+        <img
+          src={resolvedUrl}
+          alt={evidence.fileName || evidence.title}
+          style={{
+            maxWidth: '100%',
+            maxHeight: 220,
+            borderRadius: 'var(--kiz-radius-xs)',
+            objectFit: 'contain',
+            border: '1px solid var(--kiz-border)'
+          }}
+        />
+      )}
+
+      {resolvedUrl && evidence.mediaType === 'VIDEO' && (
+        <video
+          src={resolvedUrl}
+          controls
+          style={{
+            width: '100%',
+            maxHeight: 240,
+            borderRadius: 'var(--kiz-radius-xs)',
+            backgroundColor: '#000000'
+          }}
+        />
+      )}
+    </div>
+  );
+};
 
 export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
   initiative: initialInitiative,
@@ -24,42 +116,71 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
 }) => {
   const [initiative, setInitiative] = useState<Initiative>(initialInitiative);
   const [activeTab, setActiveTab] = useState<
-    'diagnostic' | 'plan' | 'evidences' | 'observations' | 'mentorship' | 'history'
+    'diagnostic' | 'plan' | 'evidences' | 'observations' | 'history'
   >('diagnostic');
 
-  // Estados de formularios para las transiciones
-  const [selectedMentor, setSelectedMentor] = useState<{ id: string; name: string }>({
-    id: 'usr-002-carlos',
-    name: 'Carlos Mendoza'
+  // Catálogo dinámico de mentores activos en la empresa de la iniciativa
+  const orgMentors = useMemo(() => {
+    const users = StorageService.getUsers().filter(
+      (u) => u.role === 'MENTOR' && u.tenantId === initiative.tenantId
+    );
+    if (users.length > 0) return users;
+    return [DEMO_USERS.carlos_mentor, DEMO_USERS.roberto_mentor].filter(
+      (m) => m.tenantId === initiative.tenantId
+    );
+  }, [initiative.tenantId]);
+
+  const [selectedMentor, setSelectedMentor] = useState<{ id: string; name: string }>(() => {
+    if (orgMentors.length > 0) {
+      return { id: orgMentors[0].id, name: orgMentors[0].name };
+    }
+    return { id: 'usr-002-carlos', name: 'Carlos Mendoza' };
   });
+
+  // Diálogos de justificación obligatoria
   const [devolutionJustification, setDevolutionJustification] = useState('');
-  const [showDevolutionDialog, setShowDevolutionDialog] = useState(false);
-  const [weeksCount, setWeeksCount] = useState<number>(6); // Default dentro de las 8 semanas
+  const [showDevolutionDialog, setShowDevolutionDialog] = useState<'NONE' | 'PLAN' | 'EVIDENCE'>('NONE');
+  const [rejectJustification, setRejectJustification] = useState('');
+  const [showRejectDialog, setShowRejectDialog] = useState(false);
+  const [evaluationComment, setEvaluationComment] = useState('');
+  const [showEvalK3Dialog, setShowEvalK3Dialog] = useState(false);
+
+  // Estado de confirmación modal
+  const [pendingConfirm, setPendingConfirm] = useState<{
+    action: string;
+    payload: Record<string, any>;
+    title: string;
+    message: string;
+    confirmLabel: string;
+    variant: 'primary' | 'success' | 'danger' | 'accent';
+  } | null>(null);
+
+  // Plan de trabajo híbrido (agregar / editar acciones)
+  const [weeksCount, setWeeksCount] = useState<number>(6);
+  const [newTaskTitle, setNewTaskTitle] = useState('');
+  const [newTaskStep, setNewTaskStep] = useState<MethodologicalStep>(3);
+  const [newTaskWeek, setNewTaskWeek] = useState<number>(3);
+  const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
+  const [editingTaskTitle, setEditingTaskTitle] = useState('');
+  const [editingTaskStep, setEditingTaskStep] = useState<MethodologicalStep>(1);
+  const [editingTaskWeek, setEditingTaskWeek] = useState<number>(1);
+
+  // Bóveda de evidencias + multimedia + vinculación a acción del plan
+  const [selectedTaskId, setSelectedTaskId] = useState<string>(initiative.tasks[0]?.id || '');
   const [newEvidenceTitle, setNewEvidenceTitle] = useState('');
   const [newEvidenceType, setNewEvidenceType] = useState<
     'FOTO_ANTES' | 'FOTO_DESPUES' | 'MEDICION_GEMBA' | 'GRAFICA_CONTROL'
   >('MEDICION_GEMBA');
   const [newEvidenceText, setNewEvidenceText] = useState('');
+  const [selectedMediaFile, setSelectedMediaFile] = useState<File | null>(null);
+  const [isSavingEvidence, setIsSavingEvidence] = useState(false);
+  const [planFixNote, setPlanFixNote] = useState('');
 
-  // Checklist 5S
-  const [checklist5s, setChecklist5s] = useState<Gemba5SChecklist>(
-    initiative.checklist5s || {
-      seiri_clasificar: true,
-      seiton_ordenar: true,
-      seiso_limpiar: true,
-      seiketsu_estandarizar: true,
-      shitsuke_disciplina: true,
-      score: 95,
-      evaluatedBy: currentUser.name,
-      evaluatedAt: new Date().toISOString(),
-      digitalSignature: `SIG-5S-${currentUser.name.toUpperCase().replace(/\s+/g, '')}-${Date.now().toString().slice(-6)}`,
-      financeValidated: true
-    }
-  );
-
+  // Estandarización POE
   const [sopCode, setSopCode] = useState(`POE-2026-${initiative.folio.split('-')[2] || '001'}`);
   const [sopTitle, setSopTitle] = useState(`POE: Estandarización y Buenas Prácticas para ${initiative.title}`);
 
+  // Feedback regular y banners
   const [feedbackInput, setFeedbackInput] = useState('');
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [successBanner, setSuccessBanner] = useState<string | null>(null);
@@ -69,8 +190,43 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
     setSuccessBanner(null);
   };
 
-  // Ejecutor de transiciones de la máquina de estados
-  const handleExecuteAction = (action: string, customPayload: any = {}) => {
+  const allowMentorInitialApproval = StorageService.isMentorInitialApprovalEnabled(initiative.tenantId);
+  const nextActionDescriptor = getNextActionDescriptor(currentUser, initiative.state, {
+    allowMentorInitialApproval,
+    mentorId: initiative.mentorId
+  });
+
+  const missingEvidenceTasks = useMemo(
+    () => StorageService.getTasksMissingEvidence(initiative),
+    [initiative]
+  );
+
+  const canEditPlan =
+    ['BORRADOR', 'PENDIENTE_PLAN_IMPLEMENTACION', 'DEVUELTA_PARA_AJUSTES', 'EN_IMPLEMENTACION'].includes(
+      initiative.state
+    ) &&
+    (currentUser.role === 'PARTICIPANT' ||
+      currentUser.role === 'COORDINATOR' ||
+      currentUser.role === 'CONSULTANT' ||
+      (currentUser.role === 'MENTOR' && (!initiative.mentorId || initiative.mentorId === currentUser.id)));
+
+  // Solicitud de confirmación antes de ejecutar cualquier transición
+  const requestConfirmation = (action: string, customPayload: Record<string, any> = {}) => {
+    clearBanners();
+    const confirmCfg = getActionConfirmationConfig(action, {
+      mentorName: customPayload.mentorName || selectedMentor.name,
+      weeksCount: customPayload.weeksCount ?? weeksCount,
+      sopCode: customPayload.sopCode || sopCode
+    });
+    setPendingConfirm({
+      action,
+      payload: customPayload,
+      ...confirmCfg
+    });
+  };
+
+  // Ejecución real tras confirmar
+  const handleExecuteAction = (action: string, customPayload: Record<string, any> = {}) => {
     clearBanners();
 
     const payload = {
@@ -83,16 +239,22 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
     if (res.success && res.initiative) {
       setInitiative(res.initiative);
       onInitiativeUpdated(res.initiative);
-      setSuccessBanner(`Transición ejecutada exitosamente: ${action} → Estado: ${res.initiative.state}`);
-      setShowDevolutionDialog(false);
+      setSuccessBanner(`Acción ejecutada exitosamente (${action}). Nuevo estado: ${res.initiative.state.replace(/_/g, ' ')}`);
+      setShowDevolutionDialog('NONE');
       setDevolutionJustification('');
+      setShowRejectDialog(false);
+      setRejectJustification('');
+      setShowEvalK3Dialog(false);
+      setEvaluationComment('');
+      setPlanFixNote('');
     } else {
       setErrorBanner(res.error || 'No se pudo completar la transición.');
     }
   };
 
-  // Toggle de tarea del plan
+  // Toggle de completitud de tarea
   const handleToggleTask = (taskId: string) => {
+    if (currentUser.role === 'TECH_ADMIN') return;
     const updatedTasks = initiative.tasks.map((t) => {
       if (t.id === taskId) {
         const nextCompleted = !t.completed;
@@ -106,7 +268,7 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
     });
 
     const completedCount = updatedTasks.filter((t) => t.completed).length;
-    const progressPercent = Math.round((completedCount / updatedTasks.length) * 100);
+    const progressPercent = updatedTasks.length > 0 ? Math.round((completedCount / updatedTasks.length) * 100) : 0;
 
     const updatedInit: Initiative = {
       ...initiative,
@@ -116,14 +278,128 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
     };
 
     const all = StorageService.getInitiativesRaw();
-    const updatedList = all.map((it) => (it.id === updatedInit.id ? updatedInit : it));
-    StorageService.saveInitiativesRaw(updatedList);
+    StorageService.saveInitiativesRaw(all.map((it) => (it.id === updatedInit.id ? updatedInit : it)));
 
     setInitiative(updatedInit);
     onInitiativeUpdated(updatedInit);
   };
 
-  // Añadir feedback regular de mentor
+  const handleAddTask = (e: React.FormEvent) => {
+    e.preventDefault();
+    clearBanners();
+    const res = StorageService.addTaskToInitiative(initiative.id, currentUser, {
+      title: newTaskTitle,
+      step: newTaskStep,
+      week: newTaskWeek
+    });
+    if (res.success && res.initiative) {
+      setInitiative(res.initiative);
+      onInitiativeUpdated(res.initiative);
+      setNewTaskTitle('');
+      setSuccessBanner('Acción agregada al plan de trabajo.');
+    } else {
+      setErrorBanner(res.error || 'No se pudo agregar la acción.');
+    }
+  };
+
+  const handleStartEditTask = (task: Task) => {
+    setEditingTaskId(task.id);
+    setEditingTaskTitle(task.title);
+    setEditingTaskStep(task.step);
+    setEditingTaskWeek(task.week);
+  };
+
+  const handleSaveEditTask = (taskId: string) => {
+    clearBanners();
+    const res = StorageService.updateTaskInInitiative(initiative.id, currentUser, taskId, {
+      title: editingTaskTitle,
+      step: editingTaskStep,
+      week: editingTaskWeek
+    });
+    if (res.success && res.initiative) {
+      setInitiative(res.initiative);
+      onInitiativeUpdated(res.initiative);
+      setEditingTaskId(null);
+      setSuccessBanner('Acción del plan actualizada.');
+    } else {
+      setErrorBanner(res.error || 'No se pudo actualizar la acción.');
+    }
+  };
+
+  const handleDeleteTask = (taskId: string) => {
+    clearBanners();
+    const res = StorageService.deleteTaskFromInitiative(initiative.id, currentUser, taskId);
+    if (res.success && res.initiative) {
+      setInitiative(res.initiative);
+      onInitiativeUpdated(res.initiative);
+      if (selectedTaskId === taskId) {
+        setSelectedTaskId(res.initiative.tasks[0]?.id || '');
+      }
+      setSuccessBanner('Acción eliminada del plan de trabajo.');
+    } else {
+      setErrorBanner(res.error || 'No se pudo eliminar la acción.');
+    }
+  };
+
+  const handleSaveEvidence = async (e: React.FormEvent) => {
+    e.preventDefault();
+    clearBanners();
+    if (!newEvidenceTitle.trim()) {
+      setErrorBanner('Ingresa un título descriptivo para la evidencia.');
+      return;
+    }
+    if (initiative.tasks.length > 0 && !selectedTaskId) {
+      setErrorBanner('Selecciona la acción del plan a la que corresponde esta evidencia.');
+      return;
+    }
+
+    setIsSavingEvidence(true);
+    try {
+      let mediaMeta:
+        | {
+            mediaId: string;
+            fileName: string;
+            mimeType: string;
+            fileSize: number;
+            mediaType: 'IMAGE' | 'VIDEO' | 'DOCUMENT';
+            previewDataUrl?: string;
+          }
+        | undefined;
+
+      if (selectedMediaFile) {
+        mediaMeta = await MediaStorageService.saveMedia(selectedMediaFile);
+      }
+
+      const res = StorageService.addEvidenceToInitiative(initiative.id, currentUser, {
+        title: newEvidenceTitle,
+        type: newEvidenceType,
+        urlOrDescription: newEvidenceText,
+        taskId: selectedTaskId || undefined,
+        mediaType: mediaMeta?.mediaType || 'TEXT',
+        fileName: mediaMeta?.fileName,
+        mimeType: mediaMeta?.mimeType,
+        fileSize: mediaMeta?.fileSize,
+        mediaId: mediaMeta?.mediaId,
+        previewUrl: mediaMeta?.previewDataUrl
+      });
+
+      if (res.success && res.initiative) {
+        setInitiative(res.initiative);
+        onInitiativeUpdated(res.initiative);
+        setNewEvidenceTitle('');
+        setNewEvidenceText('');
+        setSelectedMediaFile(null);
+        setSuccessBanner('Evidencia guardada y vinculada a la acción del plan.');
+      } else {
+        setErrorBanner(res.error || 'No se pudo guardar la evidencia.');
+      }
+    } catch (err: any) {
+      setErrorBanner(err?.message || 'Error al procesar el archivo multimedia.');
+    } finally {
+      setIsSavingEvidence(false);
+    }
+  };
+
   const handleAddFeedback = (e: React.FormEvent) => {
     e.preventDefault();
     if (!feedbackInput.trim()) return;
@@ -136,15 +412,14 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
       type: 'OBSERVACION' as const
     };
 
-    const updatedInit = {
+    const updatedInit: Initiative = {
       ...initiative,
       feedbackList: [...initiative.feedbackList, newFeedback],
       updatedAt: new Date().toISOString()
     };
 
     const all = StorageService.getInitiativesRaw();
-    const updatedList = all.map((it) => (it.id === updatedInit.id ? updatedInit : it));
-    StorageService.saveInitiativesRaw(updatedList);
+    StorageService.saveInitiativesRaw(all.map((it) => (it.id === updatedInit.id ? updatedInit : it)));
 
     setInitiative(updatedInit);
     onInitiativeUpdated(updatedInit);
@@ -152,8 +427,36 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
     setSuccessBanner('Observación formativa registrada correctamente.');
   };
 
-  // Cálculo de Próxima Acción Requerida
+  // Cálculo de Próxima Acción Requerida con RBAC estricto
   const getNextActionConfig = () => {
+    if (!nextActionDescriptor.canExecute) {
+      return {
+        actionTitle:
+          initiative.state === 'FINALIZADA'
+            ? 'Iniciativa Estandarizada y Consolidada en Plataforma'
+            : initiative.state === 'RECHAZADA'
+            ? 'Iniciativa Rechazada en Filtro Inicial'
+            : `En Espera de: ${nextActionDescriptor.responsibleRoleLabel}`,
+        responsibleRole: nextActionDescriptor.responsibleRoleLabel,
+        deadline: initiative.state === 'FINALIZADA' ? 'Completada' : initiative.deadlineDate,
+        isReadOnly: true,
+        isMultiAction: true,
+        renderCustom: () => (
+          <div style={{
+            fontSize: '0.8rem',
+            fontWeight: 600,
+            color: initiative.state === 'FINALIZADA' ? 'var(--kiz-success)' : 'var(--kiz-text-muted)',
+            backgroundColor: '#ffffff',
+            padding: '0.45rem 0.75rem',
+            borderRadius: 'var(--kiz-radius-sm)',
+            border: '1px solid var(--kiz-border)'
+          }}>
+            {nextActionDescriptor.readOnlyNotice}
+          </div>
+        )
+      };
+    }
+
     switch (initiative.state) {
       case 'BORRADOR':
         return {
@@ -162,24 +465,36 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
           deadline: initiative.deadlineDate,
           buttonText: 'ENVIAR A REVISIÓN',
           buttonColor: 'var(--kiz-primary)',
-          onExecute: () => handleExecuteAction('ENVIAR_A_REVISION')
+          isReadOnly: false,
+          onExecute: () => requestConfirmation('ENVIAR_A_REVISION')
         };
+
       case 'POR_APROBAR':
         return {
           actionTitle: 'Evaluar Filtro Técnico y Cero Inversión',
-          responsibleRole: 'Coordinador de Empresa / Consultor',
+          responsibleRole: nextActionDescriptor.responsibleRoleLabel,
           deadline: 'Inmediata',
+          isReadOnly: false,
           isMultiAction: true,
           renderCustom: () => (
             <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
               <button
-                onClick={() => handleExecuteAction('APROBAR_FILTRO_TECNICO', { justification: 'Aprobada por Coordinación.' })}
+                type="button"
+                onClick={() =>
+                  requestConfirmation('APROBAR_FILTRO_TECNICO', {
+                    justification: `Aprobada por ${currentUser.name} (${currentUser.role}).`
+                  })
+                }
                 className="kiz-btn kiz-btn-success"
               >
-                APROBAR FILTRO TÉCNICO
+                APROBAR PROPUESTA
               </button>
               <button
-                onClick={() => handleExecuteAction('RECHAZAR_IDEA', { justification: 'No cumple directrices mínimas.' })}
+                type="button"
+                onClick={() => {
+                  clearBanners();
+                  setShowRejectDialog(true);
+                }}
                 className="kiz-btn kiz-btn-danger"
               >
                 RECHAZAR IDEA
@@ -187,11 +502,13 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
             </div>
           )
         };
+
       case 'PENDIENTE_ASIGNACION_MENTOR':
         return {
           actionTitle: 'Asignar Mentor Técnico Especialista',
           responsibleRole: 'Coordinador de Empresa',
           deadline: '48 horas',
+          isReadOnly: false,
           isMultiAction: true,
           renderCustom: () => (
             <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap' }}>
@@ -200,19 +517,26 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                 style={{ maxWidth: 260 }}
                 value={selectedMentor.id}
                 onChange={(e) => {
-                  const name = e.target.value === 'usr-002-carlos' ? 'Carlos Mendoza' : 'Roberto Sánchez';
-                  setSelectedMentor({ id: e.target.value, name });
+                  const found = orgMentors.find((m) => m.id === e.target.value);
+                  setSelectedMentor({
+                    id: e.target.value,
+                    name: found ? found.name : e.target.value
+                  });
                 }}
               >
-                <option value="usr-002-carlos">Carlos Mendoza (Mentor Ensamble)</option>
-                <option value="usr-003-roberto">Roberto Sánchez (Mentor Troquelado/5S)</option>
+                {orgMentors.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.name} ({m.department || 'Mentor'})
+                  </option>
+                ))}
               </select>
               <button
+                type="button"
                 onClick={() =>
-                  handleExecuteAction('ASIGNAR_MENTOR', {
+                  requestConfirmation('ASIGNAR_MENTOR', {
                     mentorId: selectedMentor.id,
                     mentorName: selectedMentor.name,
-                    justification: `Asignado por Coordinación a ${selectedMentor.name}`
+                    justification: `Asignado por ${currentUser.name} a ${selectedMentor.name}`
                   })
                 }
                 className="kiz-btn kiz-btn-primary"
@@ -222,11 +546,13 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
             </div>
           )
         };
+
       case 'PENDIENTE_PLAN_IMPLEMENTACION':
         return {
           actionTitle: 'Validar Cronograma de Trabajo (Máximo 8 Semanas / 56 Días)',
-          responsibleRole: 'Mentor de Mejora',
+          responsibleRole: 'Mentor Asignado',
           deadline: '7 días hábiles',
+          isReadOnly: false,
           isMultiAction: true,
           renderCustom: () => (
             <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap' }}>
@@ -246,8 +572,9 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                 </span>
               </div>
               <button
+                type="button"
                 onClick={() =>
-                  handleExecuteAction('VALIDAR_PLAN', {
+                  requestConfirmation('VALIDAR_PLAN', {
                     weeksCount,
                     justification: `Plan validado por mentor para ejecutarse en ${weeksCount} semanas.`
                   })
@@ -257,122 +584,192 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                 VALIDAR PLAN IMPLEMENTACIÓN
               </button>
               <button
-                onClick={() =>
-                  handleExecuteAction('DEVOLVER_EVIDENCIA', {
-                    justification: 'El plan de trabajo requiere mayor desglose de tareas en la semana 3 y 4 antes de iniciar.'
-                  })
-                }
+                type="button"
+                onClick={() => {
+                  clearBanners();
+                  setShowDevolutionDialog('PLAN');
+                }}
                 className="kiz-btn kiz-btn-secondary"
               >
-                Solicitar Ajuste
+                Solicitar Ajuste al Plan
               </button>
             </div>
           )
         };
+
       case 'EN_IMPLEMENTACION':
         return {
-          actionTitle: 'Notificar Término de Tareas de Gemba (100% Ejecutado)',
+          actionTitle:
+            missingEvidenceTasks.length > 0
+              ? `Adjunta evidencia en todas las acciones (${initiative.tasks.length - missingEvidenceTasks.length}/${initiative.tasks.length} cubiertas)`
+              : 'Notificar Término de Implementación (Evidencias Completas)',
           responsibleRole: 'Participante (Proponente)',
           deadline: initiative.deadlineDate,
-          buttonText: 'NOTIFICAR TÉRMINO DE OBRA',
-          buttonColor: 'var(--kiz-primary)',
-          onExecute: () => handleExecuteAction('NOTIFICAR_TERMINO_OBRA')
+          isReadOnly: false,
+          isMultiAction: true,
+          renderCustom: () => (
+            <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
+              {missingEvidenceTasks.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('evidences');
+                    setSelectedTaskId(missingEvidenceTasks[0].id);
+                  }}
+                  className="kiz-btn kiz-btn-secondary"
+                >
+                  Adjuntar Evidencias Faltantes ({missingEvidenceTasks.length})
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => requestConfirmation('NOTIFICAR_TERMINO_OBRA')}
+                className="kiz-btn kiz-btn-primary"
+              >
+                NOTIFICAR TÉRMINO DE OBRA
+              </button>
+            </div>
+          )
         };
-      case 'DEVUELTA_PARA_AJUSTES':
+
+      case 'DEVUELTA_PARA_AJUSTES': {
+        const isPlanReturn = initiative.returnTargetStateId === 'PENDIENTE_PLAN_IMPLEMENTACION';
         return {
-          actionTitle: 'Remitir Corrección con Versión 2.0 de Evidencias',
+          actionTitle: isPlanReturn
+            ? 'Ajustar Plan de Trabajo y Remitir al Mentor'
+            : 'Remitir Corrección con Versión 2.0 de Evidencias',
           responsibleRole: 'Participante (Proponente)',
           deadline: '72 horas',
+          isReadOnly: false,
           isMultiAction: true,
           renderCustom: () => (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', width: '100%' }}>
               <div style={{ fontSize: '0.78rem', color: '#9a3412', fontWeight: 600 }}>
-                Iniciativa devuelta. Carga la Versión 2.0 de evidencias para restaurar el estado al flujo regular:
+                {isPlanReturn
+                  ? 'El mentor solicitó ajustes al plan de trabajo. Edita las acciones en la pestaña "Plan de trabajo" y remite tu corrección:'
+                  : 'Iniciativa devuelta para ajustes de evidencias. Carga la Versión 2.0 en la pestaña Evidencias o describe el ajuste para restaurar el flujo:'}
               </div>
               <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
                 <input
                   type="text"
-                  placeholder="Descripción de la nueva evidencia v2.0 (ej. Hoja de verificación de 5 días)"
-                  value={newEvidenceTitle}
-                  onChange={(e) => setNewEvidenceTitle(e.target.value)}
+                  placeholder={
+                    isPlanReturn
+                      ? 'Describe los cambios realizados en el plan de trabajo...'
+                      : 'Título o resumen de la nueva evidencia v2.0...'
+                  }
+                  value={isPlanReturn ? planFixNote : newEvidenceTitle}
+                  onChange={(e) =>
+                    isPlanReturn ? setPlanFixNote(e.target.value) : setNewEvidenceTitle(e.target.value)
+                  }
                   className="kiz-input"
-                  style={{ flex: 1, minWidth: 260 }}
+                  style={{ flex: 1, minWidth: 240 }}
                 />
                 <button
+                  type="button"
+                  onClick={() => setActiveTab(isPlanReturn ? 'plan' : 'evidences')}
+                  className="kiz-btn kiz-btn-secondary"
+                >
+                  {isPlanReturn ? 'Ir a Plan de Trabajo' : 'Ir a Evidencias'}
+                </button>
+                <button
+                  type="button"
                   onClick={() =>
-                    handleExecuteAction('REMITIR_CORRECCION', {
-                      evidenceTitle: newEvidenceTitle || 'Evidencia Corregida v2.0 - Validación Gemba',
-                      evidenceType: 'MEDICION_GEMBA',
-                      evidenceUrlOrText: 'Nueva corrida de 5 días en planta validada con cero defectos.'
-                    })
+                    requestConfirmation(
+                      'REMITIR_CORRECCION',
+                      isPlanReturn
+                        ? {
+                            justification:
+                              planFixNote.trim() || 'Plan de trabajo corregido conforme a las observaciones del mentor.'
+                          }
+                        : {
+                            evidenceTitle:
+                              newEvidenceTitle.trim() || 'Evidencia Corregida v2.0 - Validación Gemba',
+                            evidenceType: 'MEDICION_GEMBA',
+                            evidenceUrlOrText: 'Nueva medición validada tras observaciones.'
+                          }
+                    )
                   }
                   className="kiz-btn kiz-btn-accent"
                 >
-                  REMITIR CORRECCIÓN (SUBIR v2.0)
+                  {isPlanReturn ? 'REMITIR CORRECCIÓN DE PLAN' : 'REMITIR CORRECCIÓN (v2.0)'}
                 </button>
               </div>
             </div>
           )
         };
+      }
+
       case 'PENDIENTE_RESULTADOS':
         return {
-          actionTitle: 'Someter Evidencias K0 y K3 a Evaluación Formal',
+          actionTitle: 'Enviar Evidencias y Resultados a Evaluación K3',
           responsibleRole: 'Participante / Mentor',
           deadline: '5 días hábiles',
+          isReadOnly: false,
           isMultiAction: true,
           renderCustom: () => (
             <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
               <button
-                onClick={() => handleExecuteAction('ENVIAR_A_EVALUACION')}
+                type="button"
+                onClick={() => requestConfirmation('ENVIAR_A_EVALUACION')}
                 className="kiz-btn kiz-btn-primary"
               >
                 ENVIAR A EVALUACIÓN K3
               </button>
-              <button
-                onClick={() => setShowDevolutionDialog(true)}
-                className="kiz-btn kiz-btn-danger"
-              >
-                ↩ DEVOLVER EVIDENCIA (REGLA ≥20 CARACTERES)
-              </button>
+              {(currentUser.role === 'MENTOR' || currentUser.role === 'COORDINATOR' || currentUser.role === 'CONSULTANT') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearBanners();
+                    setShowDevolutionDialog('EVIDENCE');
+                  }}
+                  className="kiz-btn kiz-btn-danger"
+                >
+                  Devolver Evidencia
+                </button>
+              )}
             </div>
           )
         };
+
       case 'POR_EVALUAR':
         return {
-          actionTitle: 'Aprobar Evaluación K3 con Firma Digital 5S en Gemba',
-          responsibleRole: 'Mentor de Mejora',
-          deadline: 'Próxima visita de auditoría',
+          actionTitle: 'Evaluar Resultados K3 y Registrar Dictamen del Mentor',
+          responsibleRole: 'Mentor Asignado',
+          deadline: '5 días hábiles',
+          isReadOnly: false,
           isMultiAction: true,
           renderCustom: () => (
             <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
               <button
+                type="button"
                 onClick={() => {
-                  handleExecuteAction('APROBAR_EVALUACION_K3', {
-                    checklist5s: {
-                      ...checklist5s,
-                      evaluatedBy: currentUser.name,
-                      digitalSignature: `SIG-5S-${currentUser.name.toUpperCase().replace(/\s+/g, '')}-${Date.now().toString().slice(-6)}`
-                    }
-                  });
+                  clearBanners();
+                  setShowEvalK3Dialog(true);
                 }}
                 className="kiz-btn kiz-btn-success"
               >
-                FIRMAR AUDITORÍA 5S Y APROBAR K3
+                EVALUAR Y APROBAR K3
               </button>
               <button
-                onClick={() => setShowDevolutionDialog(true)}
+                type="button"
+                onClick={() => {
+                  clearBanners();
+                  setShowDevolutionDialog('EVIDENCE');
+                }}
                 className="kiz-btn kiz-btn-danger"
               >
-                ↩ DEVOLVER POR DEFICIENCIA EN GEMBA
+                Devolver para Ajustes
               </button>
             </div>
           )
         };
+
       case 'POR_DOCUMENTAR':
         return {
           actionTitle: 'Publicar y Catalogar Procedimiento Operativo Estandarizado (POE)',
-          responsibleRole: 'Coordinador de Empresa / Mentor',
+          responsibleRole: 'Coordinador de Empresa',
           deadline: '10 días hábiles',
+          isReadOnly: false,
           isMultiAction: true,
           renderCustom: () => (
             <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
@@ -385,8 +782,9 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                 style={{ width: 170 }}
               />
               <button
+                type="button"
                 onClick={() =>
-                  handleExecuteAction('PUBLICAR_ESTANDAR_POE', {
+                  requestConfirmation('PUBLICAR_ESTANDAR_POE', {
                     sopCode,
                     sopTitle
                   })
@@ -398,23 +796,13 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
             </div>
           )
         };
-      case 'FINALIZADA':
-        return {
-          actionTitle: 'Iniciativa Estandarizada y Consolidada en Plataforma',
-          responsibleRole: 'Organización Completa (Mejor Práctica)',
-          deadline: 'Completada',
-          isMultiAction: true,
-          renderCustom: () => (
-            <span style={{ color: 'var(--kiz-success)', fontWeight: 700, fontSize: '0.85rem' }}>
-              Iniciativa finalizada con éxito. Ahorro registrado: ${initiative.diagnostic.ve_annual_value.toLocaleString()} USD/año sin inversión.
-            </span>
-          )
-        };
+
       default:
         return {
           actionTitle: 'Sin acción pendiente',
           responsibleRole: '-',
           deadline: '-',
+          isReadOnly: true,
           buttonText: 'Cerrar',
           buttonColor: 'var(--kiz-primary)',
           onExecute: onClose
@@ -427,7 +815,7 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
   return (
     <div className="kiz-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="workspace-title">
       <div className="kiz-modal" style={{ maxWidth: 1100, maxHeight: '94vh' }}>
-        {/* Cabecera de Estado y Línea de Vida */}
+        {/* Cabecera */}
         <div className="kiz-modal-header" style={{ borderBottom: '2px solid var(--kiz-border)' }}>
           <div style={{ flex: 1, minWidth: 0, paddingRight: '1rem' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.35rem', flexWrap: 'wrap' }}>
@@ -469,7 +857,7 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                   padding: '0.15rem 0.5rem',
                   borderRadius: 'var(--kiz-radius-full)'
                 }}>
-                  Alerta de Estancamiento (&gt;7 días)
+                  Alerta de Estancamiento (+7 días)
                 </span>
               )}
             </div>
@@ -496,7 +884,7 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
           </button>
         </div>
 
-        {/* Banners de Notificación de Acciones */}
+        {/* Banners */}
         {errorBanner && (
           <div className="kiz-alert kiz-alert-danger" role="alert" style={{ margin: '0.75rem 1.5rem 0' }}>
             <span style={{ fontWeight: 700 }}>Alerta:</span>
@@ -513,13 +901,13 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
           </div>
         )}
 
-        {/* Tarjeta de Próxima Acción Requerida (Alta Visibilidad - PRD Sección 4 y 5) */}
+        {/* Tarjeta de Próxima Acción Requerida (RBAC estricto) */}
         <div style={{ padding: '0.75rem 1.5rem 0' }}>
           <div className="kiz-action-card">
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem' }}>
               <div>
                 <div style={{ fontSize: '0.72rem', textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--kiz-accent)', fontWeight: 800 }}>
-                  PRÓXIMA ACCIÓN OPERACIONAL REQUERIDA
+                  {nextAction.isReadOnly ? 'ESTADO OPERACIONAL ACTUAL (SOLO LECTURA)' : 'PRÓXIMA ACCIÓN OPERACIONAL REQUERIDA'}
                 </div>
                 <div style={{ fontSize: '1rem', fontWeight: 700, color: 'var(--kiz-text)', marginTop: '0.15rem' }}>
                   {nextAction.actionTitle}
@@ -534,6 +922,7 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                   nextAction.renderCustom()
                 ) : (
                   <button
+                    type="button"
                     onClick={nextAction.onExecute}
                     className="kiz-btn"
                     style={{ backgroundColor: nextAction.buttonColor || 'var(--kiz-primary)', color: '#ffffff', fontWeight: 700 }}
@@ -546,8 +935,60 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
           </div>
         </div>
 
-        {/* Modal / Diálogo de Devolución Metodológica (Regla >= 20 caracteres) */}
-        {showDevolutionDialog && (
+        {/* Diálogo de Retroalimentación Obligatoria al Rechazar Idea */}
+        {showRejectDialog && (
+          <div style={{
+            margin: '0.75rem 1.5rem',
+            padding: '1rem',
+            backgroundColor: '#fef2f2',
+            border: '2px solid #dc2626',
+            borderRadius: 'var(--kiz-radius)'
+          }}>
+            <div style={{ fontWeight: 700, color: '#991b1b', marginBottom: '0.4rem', fontSize: '0.9rem' }}>
+              Retroalimentación Obligatoria de Rechazo (Mínimo 20 Caracteres)
+            </div>
+            <p style={{ fontSize: '0.78rem', color: '#7f1d1d', marginBottom: '0.5rem' }}>
+              Explica claramente al proponente por qué la iniciativa es rechazada para que quede registrado en Observaciones y en la bitácora.
+            </p>
+            <textarea
+              rows={3}
+              className="kiz-textarea"
+              placeholder="Ej. La solución propuesta requiere adquirir maquinaria nueva y no cumple el criterio K2 de Cero Inversión..."
+              value={rejectJustification}
+              onChange={(e) => setRejectJustification(e.target.value)}
+              style={{ width: '100%', marginBottom: '0.5rem' }}
+            />
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+              <span style={{ fontSize: '0.72rem', color: rejectJustification.trim().length >= 20 ? 'var(--kiz-success)' : 'var(--kiz-danger)', fontWeight: 600 }}>
+                Caracteres: {rejectJustification.trim().length} / 20 requeridos
+              </span>
+              <div style={{ display: 'flex', gap: '0.5rem' }}>
+                <button
+                  type="button"
+                  onClick={() => setShowRejectDialog(false)}
+                  className="kiz-btn kiz-btn-secondary kiz-btn-sm"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={rejectJustification.trim().length < 20}
+                  onClick={() =>
+                    requestConfirmation('RECHAZAR_IDEA', {
+                      justification: rejectJustification.trim()
+                    })
+                  }
+                  className="kiz-btn kiz-btn-danger kiz-btn-sm"
+                >
+                  Confirmar Rechazo de Idea
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Diálogo de Devolución / Solicitud de Ajuste (Plan o Evidencia) */}
+        {showDevolutionDialog !== 'NONE' && (
           <div style={{
             margin: '0.75rem 1.5rem',
             padding: '1rem',
@@ -556,51 +997,116 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
             borderRadius: 'var(--kiz-radius)'
           }}>
             <div style={{ fontWeight: 700, color: '#9a3412', marginBottom: '0.4rem', fontSize: '0.9rem' }}>
-              ↩ Devolución Metodológica de Evidencias (Regla Crítica: Mínimo 20 Caracteres)
+              {showDevolutionDialog === 'PLAN'
+                ? 'Solicitud de Ajuste al Plan de Implementación (Mínimo 20 Caracteres)'
+                : 'Devolución Metodológica de Evidencias (Mínimo 20 Caracteres)'}
             </div>
             <p style={{ fontSize: '0.78rem', color: '#7c2d12', marginBottom: '0.5rem' }}>
-              Al devolver la iniciativa, las evidencias actuales quedarán <strong>congeladas como Versión 1.0 (Devuelta)</strong> y la iniciativa transicionará a <code>DEVUELTA_PARA_AJUSTES</code> con target <code>PENDIENTE_RESULTADOS</code>.
+              {showDevolutionDialog === 'PLAN'
+                ? 'La iniciativa pasará a DEVUELTA_PARA_AJUSTES para que el participante modifique el plan y al remitir la corrección regresará a PENDIENTE_PLAN_IMPLEMENTACION.'
+                : 'Las evidencias actuales quedarán congeladas como Versión 1.0 (Devuelta) y la iniciativa transicionará a DEVUELTA_PARA_AJUSTES con retorno a PENDIENTE_RESULTADOS.'}
             </p>
             <textarea
               rows={3}
               className="kiz-textarea"
-              placeholder="Explica detalladamente la deficiencia observada en Gemba y qué medición o prueba debe anexarse..."
+              placeholder={
+                showDevolutionDialog === 'PLAN'
+                  ? 'Indica qué tareas, responsables o semanas deben detallarse mejor en el plan de trabajo...'
+                  : 'Explica detalladamente qué evidencia o medición falta en las acciones...'
+              }
               value={devolutionJustification}
               onChange={(e) => setDevolutionJustification(e.target.value)}
               style={{ width: '100%', marginBottom: '0.5rem' }}
             />
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
               <span style={{ fontSize: '0.72rem', color: devolutionJustification.trim().length >= 20 ? 'var(--kiz-success)' : 'var(--kiz-danger)', fontWeight: 600 }}>
                 Caracteres: {devolutionJustification.trim().length} / 20 requeridos
               </span>
               <div style={{ display: 'flex', gap: '0.5rem' }}>
                 <button
-                  onClick={() => setShowDevolutionDialog(false)}
+                  type="button"
+                  onClick={() => setShowDevolutionDialog('NONE')}
                   className="kiz-btn kiz-btn-secondary kiz-btn-sm"
                 >
                   Cancelar
                 </button>
                 <button
+                  type="button"
                   disabled={devolutionJustification.trim().length < 20}
                   onClick={() =>
-                    handleExecuteAction('DEVOLVER_EVIDENCIA', {
-                      justification: devolutionJustification.trim()
-                    })
+                    requestConfirmation(
+                      showDevolutionDialog === 'PLAN' ? 'SOLICITAR_AJUSTE_PLAN' : 'DEVOLVER_EVIDENCIA',
+                      { justification: devolutionJustification.trim() }
+                    )
                   }
                   className="kiz-btn kiz-btn-danger kiz-btn-sm"
                 >
-                  Confirmar Devolución y Congelar v1.0
+                  {showDevolutionDialog === 'PLAN'
+                    ? 'Solicitar Ajuste al Plan'
+                    : 'Confirmar Devolución y Congelar v1.0'}
                 </button>
               </div>
             </div>
           </div>
         )}
 
-        {/* 5 Pestañas de Contexto Metodológico (PRD Secciones 4 y 5) */}
+        {/* Diálogo de Evaluación de Resultados K3 por Mentor (Sin 5S, con input obligatorio) */}
+        {showEvalK3Dialog && (
+          <div style={{
+            margin: '0.75rem 1.5rem',
+            padding: '1rem',
+            backgroundColor: '#f0fdf4',
+            border: '2px solid #16a34a',
+            borderRadius: 'var(--kiz-radius)'
+          }}>
+            <div style={{ fontWeight: 700, color: '#166534', marginBottom: '0.4rem', fontSize: '0.9rem' }}>
+              Dictamen de Evaluación de Resultados K3 (Obligatorio, Mínimo 20 Caracteres)
+            </div>
+            <p style={{ fontSize: '0.78rem', color: '#14532d', marginBottom: '0.5rem' }}>
+              Registra tus comentarios y validación sobre las evidencias presentadas y el impacto K3 logrado antes de pasar a Por Documentar.
+            </p>
+            <textarea
+              rows={3}
+              className="kiz-textarea"
+              placeholder="Ej. Se validaron las evidencias por cada acción del plan y se confirma el cumplimiento del ahorro esperado K3..."
+              value={evaluationComment}
+              onChange={(e) => setEvaluationComment(e.target.value)}
+              style={{ width: '100%', marginBottom: '0.5rem' }}
+            />
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+              <span style={{ fontSize: '0.72rem', color: evaluationComment.trim().length >= 20 ? 'var(--kiz-success)' : 'var(--kiz-danger)', fontWeight: 600 }}>
+                Caracteres: {evaluationComment.trim().length} / 20 requeridos
+              </span>
+              <div style={{ display: 'flex', gap: '0.5rem' }}>
+                <button
+                  type="button"
+                  onClick={() => setShowEvalK3Dialog(false)}
+                  className="kiz-btn kiz-btn-secondary kiz-btn-sm"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={evaluationComment.trim().length < 20}
+                  onClick={() =>
+                    requestConfirmation('APROBAR_EVALUACION_K3', {
+                      evaluationComment: evaluationComment.trim()
+                    })
+                  }
+                  className="kiz-btn kiz-btn-success kiz-btn-sm"
+                >
+                  Aprobar Resultados K3
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 5 Pestañas de Contexto Metodológico */}
         <div style={{ padding: '0.5rem 1.5rem 0' }}>
           <nav className="kiz-tabs" aria-label="Pestañas de Contexto Metodológico" role="tablist">
             {WORKSPACE_TABS.map((tab) => {
-              const isSelected = activeTab === tab.id || (activeTab === 'mentorship' && tab.id === 'observations');
+              const isSelected = activeTab === tab.id;
               return (
                 <button
                   key={tab.id}
@@ -627,7 +1133,6 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                 gap: '1rem',
                 marginBottom: '1.25rem'
               }}>
-                {/* K0 */}
                 <div className="kiz-card" style={{ borderLeft: '4px solid #ef4444' }}>
                   <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#dc2626', marginBottom: '0.35rem' }}>
                     K0 &middot; SITUACIÓN DEFICIENTE (PROBLEMA EN GEMBA)
@@ -637,7 +1142,6 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                   </p>
                 </div>
 
-                {/* K1 */}
                 <div className="kiz-card" style={{ borderLeft: '4px solid #3b82f6' }}>
                   <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#2563eb', marginBottom: '0.35rem' }}>
                     K1 &middot; FUNCIÓN BÁSICA ESENCIAL
@@ -647,7 +1151,6 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                   </p>
                 </div>
 
-                {/* K2 */}
                 <div className="kiz-card" style={{ borderLeft: '4px solid #f59e0b' }}>
                   <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#d97706', marginBottom: '0.35rem' }}>
                     K2 &middot; PROACTIVIDAD INGENIOSA (CERO INVERSIÓN)
@@ -657,7 +1160,6 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                   </p>
                 </div>
 
-                {/* K3 */}
                 <div className="kiz-card" style={{ borderLeft: '4px solid #10b981' }}>
                   <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#059669', marginBottom: '0.35rem' }}>
                     K3 &middot; IMPACTO MEDIBLE ESPERADO
@@ -668,7 +1170,6 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                 </div>
               </div>
 
-              {/* Cálculo del Valor Económico V_E */}
               <div style={{
                 backgroundColor: 'var(--kiz-surface-subtle)',
                 border: '1px solid var(--kiz-border)',
@@ -715,7 +1216,7 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
             </div>
           )}
 
-          {/* TAB 2: PLAN DE TRABAJO (8 SEMANAS / 6 PASOS) */}
+          {/* TAB 2: PLAN DE TRABAJO HÍBRIDO (PLANTILLA 6 PASOS + EDICIÓN) */}
           {activeTab === 'plan' && (
             <div>
               <div style={{
@@ -727,153 +1228,370 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                 gap: '0.5rem'
               }}>
                 <div>
-                  <h3 style={{ fontSize: '1rem' }}>Cronograma Metodológico (6 Pasos Kizukai &le; 8 Semanas)</h3>
+                  <h3 style={{ fontSize: '1rem' }}>Plan de Trabajo Híbrido (6 Pasos Kizukai &le; 8 Semanas)</h3>
                   <p style={{ fontSize: '0.75rem', color: 'var(--kiz-text-subtle)' }}>
-                    Haz clic en cada tarea para marcar su ejecución en el Gemba.
+                    Base estructurada editable: agrega o ajusta acciones y adjunta al menos una evidencia por cada acción.
                   </p>
                 </div>
                 <div style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--kiz-primary)' }}>
-                  Avance Global: {initiative.progressPercent}% ({initiative.tasks.filter((t) => t.completed).length} de {initiative.tasks.length} completadas)
+                  Avance: {initiative.progressPercent}% &middot; Evidencias: {initiative.tasks.length - missingEvidenceTasks.length}/{initiative.tasks.length} acciones cubiertas
                 </div>
               </div>
 
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                {initiative.tasks.map((task) => (
-                  <div
-                    key={task.id}
-                    onClick={() => handleToggleTask(task.id)}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      padding: '0.75rem 1rem',
-                      border: '1px solid var(--kiz-border)',
-                      borderRadius: 'var(--kiz-radius)',
-                      backgroundColor: task.completed ? '#f0fdf4' : '#ffffff',
-                      cursor: 'pointer',
-                      transition: 'all 0.15s ease'
-                    }}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                      <input
-                        type="checkbox"
-                        checked={task.completed}
-                        onChange={() => {}} // handled by div click
-                        style={{ width: 18, height: 18, accentColor: 'var(--kiz-success)' }}
-                      />
-                      <div>
-                        <div style={{
-                          fontSize: '0.85rem',
-                          fontWeight: 600,
-                          color: task.completed ? '#166534' : 'var(--kiz-text)',
-                          textDecoration: task.completed ? 'line-through' : 'none'
-                        }}>
-                          {task.title}
-                        </div>
-                        <div style={{ fontSize: '0.7rem', color: 'var(--kiz-text-subtle)' }}>
-                          Paso {task.step} Metodológico &middot; Semana {task.week}
-                        </div>
-                      </div>
-                    </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem', marginBottom: '1rem' }}>
+                {initiative.tasks.map((task) => {
+                  const taskEvidences = initiative.evidences.filter(
+                    (ev) => ev.status === 'ACTIVA' && ev.taskId === task.id
+                  );
+                  const isEditing = editingTaskId === task.id;
 
-                    <div style={{ fontSize: '0.75rem', color: task.completed ? '#16a34a' : 'var(--kiz-text-subtle)', fontWeight: 600 }}>
-                      {task.completed ? `Completada (${task.completedAt || 'Hoy'})` : 'Pendiente'}
+                  return (
+                    <div
+                      key={task.id}
+                      style={{
+                        padding: '0.75rem 1rem',
+                        border: '1px solid var(--kiz-border)',
+                        borderRadius: 'var(--kiz-radius)',
+                        backgroundColor: task.completed ? '#f0fdf4' : '#ffffff'
+                      }}
+                    >
+                      {isEditing ? (
+                        <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                          <input
+                            type="text"
+                            value={editingTaskTitle}
+                            onChange={(e) => setEditingTaskTitle(e.target.value)}
+                            className="kiz-input"
+                            style={{ flex: 1, minWidth: 200 }}
+                          />
+                          <select
+                            value={editingTaskStep}
+                            onChange={(e) => setEditingTaskStep(Number(e.target.value) as MethodologicalStep)}
+                            className="kiz-select"
+                            style={{ width: 120 }}
+                          >
+                            {[1, 2, 3, 4, 5, 6].map((s) => (
+                              <option key={s} value={s}>Paso {s}</option>
+                            ))}
+                          </select>
+                          <select
+                            value={editingTaskWeek}
+                            onChange={(e) => setEditingTaskWeek(Number(e.target.value))}
+                            className="kiz-select"
+                            style={{ width: 120 }}
+                          >
+                            {[1, 2, 3, 4, 5, 6, 7, 8].map((w) => (
+                              <option key={w} value={w}>Semana {w}</option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            onClick={() => handleSaveEditTask(task.id)}
+                            className="kiz-btn kiz-btn-success kiz-btn-sm"
+                          >
+                            Guardar
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingTaskId(null)}
+                            className="kiz-btn kiz-btn-secondary kiz-btn-sm"
+                          >
+                            Cancelar
+                          </button>
+                        </div>
+                      ) : (
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem' }}>
+                          <div
+                            onClick={() => handleToggleTask(task.id)}
+                            style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', cursor: 'pointer', flex: 1, minWidth: 220 }}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={task.completed}
+                              onChange={() => {}}
+                              style={{ width: 18, height: 18, accentColor: 'var(--kiz-success)' }}
+                            />
+                            <div>
+                              <div style={{
+                                fontSize: '0.85rem',
+                                fontWeight: 600,
+                                color: task.completed ? '#166534' : 'var(--kiz-text)',
+                                textDecoration: task.completed ? 'line-through' : 'none'
+                              }}>
+                                {task.title}
+                              </div>
+                              <div style={{ fontSize: '0.7rem', color: 'var(--kiz-text-subtle)' }}>
+                                Paso {task.step} Metodológico &middot; Semana {task.week}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                            <span style={{
+                              fontSize: '0.68rem',
+                              fontWeight: 700,
+                              padding: '0.15rem 0.5rem',
+                              borderRadius: 'var(--kiz-radius-full)',
+                              backgroundColor: taskEvidences.length > 0 ? '#dcfce7' : '#fef3c7',
+                              color: taskEvidences.length > 0 ? '#166534' : '#92400e'
+                            }}>
+                              {taskEvidences.length > 0
+                                ? `Con evidencia (${taskEvidences.length})`
+                                : 'Falta evidencia'}
+                            </span>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedTaskId(task.id);
+                                setActiveTab('evidences');
+                              }}
+                              className="kiz-btn kiz-btn-secondary kiz-btn-sm"
+                              style={{ fontSize: '0.7rem', padding: '0.2rem 0.45rem', minHeight: 28 }}
+                            >
+                              Adjuntar
+                            </button>
+
+                            {canEditPlan && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => handleStartEditTask(task)}
+                                  className="kiz-btn kiz-btn-ghost kiz-btn-sm"
+                                  style={{ fontSize: '0.7rem', padding: '0.2rem 0.45rem', minHeight: 28 }}
+                                >
+                                  Editar
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteTask(task.id)}
+                                  className="kiz-btn kiz-btn-ghost kiz-btn-sm"
+                                  style={{ fontSize: '0.7rem', padding: '0.2rem 0.45rem', minHeight: 28, color: 'var(--kiz-danger)' }}
+                                >
+                                  Eliminar
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      )}
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
+
+              {canEditPlan && (
+                <form
+                  onSubmit={handleAddTask}
+                  style={{
+                    backgroundColor: 'var(--kiz-surface-subtle)',
+                    padding: '1rem',
+                    borderRadius: 'var(--kiz-radius)',
+                    border: '1px dashed var(--kiz-border)'
+                  }}
+                >
+                  <div style={{ fontSize: '0.85rem', fontWeight: 700, marginBottom: '0.5rem', color: 'var(--kiz-primary)' }}>
+                    + Agregar Acción al Plan de Trabajo (Semanas 1 a 8)
+                  </div>
+                  <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+                    <input
+                      type="text"
+                      placeholder="Descripción de la acción operativa..."
+                      value={newTaskTitle}
+                      onChange={(e) => setNewTaskTitle(e.target.value)}
+                      className="kiz-input"
+                      style={{ flex: 1, minWidth: 220 }}
+                    />
+                    <select
+                      value={newTaskStep}
+                      onChange={(e) => setNewTaskStep(Number(e.target.value) as MethodologicalStep)}
+                      className="kiz-select"
+                      style={{ width: 120 }}
+                    >
+                      {[1, 2, 3, 4, 5, 6].map((s) => (
+                        <option key={s} value={s}>Paso {s}</option>
+                      ))}
+                    </select>
+                    <select
+                      value={newTaskWeek}
+                      onChange={(e) => setNewTaskWeek(Number(e.target.value))}
+                      className="kiz-select"
+                      style={{ width: 120 }}
+                    >
+                      {[1, 2, 3, 4, 5, 6, 7, 8].map((w) => (
+                        <option key={w} value={w}>Semana {w}</option>
+                      ))}
+                    </select>
+                    <button type="submit" className="kiz-btn kiz-btn-primary kiz-btn-sm">
+                      Agregar Acción
+                    </button>
+                  </div>
+                </form>
+              )}
             </div>
           )}
 
-          {/* TAB 3: BÓVEDA DE EVIDENCIAS (v1.0 Congelada / v2.0 Activa) */}
+          {/* TAB 3: BÓVEDA DE EVIDENCIAS (OBLIGATORIA POR ACCIÓN + MULTIMEDIA) */}
           {activeTab === 'evidences' && (
             <div>
               <div style={{
                 display: 'flex',
                 justifyContent: 'space-between',
                 alignItems: 'center',
-                marginBottom: '1rem',
+                marginBottom: '0.75rem',
                 flexWrap: 'wrap',
                 gap: '0.5rem'
               }}>
                 <div>
-                  <h3 style={{ fontSize: '1rem' }}>Bóveda de Evidencias de Gemba y Control de Versiones</h3>
+                  <h3 style={{ fontSize: '1rem' }}>Bóveda de Evidencias Multimedia y Control de Versiones</h3>
                   <p style={{ fontSize: '0.75rem', color: 'var(--kiz-text-subtle)' }}>
-                    Las evidencias devueltas quedan congeladas como histórico inmutable.
+                    Cada acción del plan requiere al menos una evidencia activa (fotos, videos, PDF o mediciones).
                   </p>
                 </div>
+                <span style={{
+                  fontSize: '0.75rem',
+                  fontWeight: 700,
+                  padding: '0.25rem 0.6rem',
+                  borderRadius: 'var(--kiz-radius-full)',
+                  backgroundColor: missingEvidenceTasks.length === 0 ? '#dcfce7' : '#fef3c7',
+                  color: missingEvidenceTasks.length === 0 ? '#166534' : '#92400e'
+                }}>
+                  {initiative.tasks.length - missingEvidenceTasks.length} / {initiative.tasks.length} acciones con evidencia
+                </span>
               </div>
+
+              {missingEvidenceTasks.length > 0 && (
+                <div className="kiz-alert kiz-alert-warning" style={{ marginBottom: '1rem' }}>
+                  <div>
+                    <strong>Acciones pendientes de evidencia obligatoria ({missingEvidenceTasks.length}):</strong>{' '}
+                    {missingEvidenceTasks.map((t) => t.title).join(' · ')}
+                  </div>
+                </div>
+              )}
 
               {initiative.evidences.length > 0 ? (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', marginBottom: '1.25rem' }}>
-                  {initiative.evidences.map((ev) => (
-                    <div
-                      key={ev.id}
-                      style={{
-                        padding: '1rem',
-                        borderRadius: 'var(--kiz-radius)',
-                        border: '1px solid var(--kiz-border)',
-                        backgroundColor: ev.status === 'CONGELADA_DEVUELTA' ? '#fff7ed' : '#ffffff',
-                        borderLeft: ev.status === 'CONGELADA_DEVUELTA' ? '4px solid #ea580c' : '4px solid var(--kiz-success)'
-                      }}
-                    >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.35rem' }}>
-                        <span style={{ fontWeight: 700, fontSize: '0.9rem', color: 'var(--kiz-text)' }}>
-                          {ev.title}
-                        </span>
-                        <div style={{ display: 'flex', gap: '0.4rem' }}>
-                          <span style={{
-                            fontSize: '0.68rem',
-                            fontWeight: 700,
-                            padding: '0.15rem 0.5rem',
-                            borderRadius: 'var(--kiz-radius-xs)',
-                            backgroundColor: ev.version === 'v2.0' ? '#dcfce7' : '#f1f5f9',
-                            color: ev.version === 'v2.0' ? '#14532d' : '#334155'
-                          }}>
-                            {ev.version}
+                  {initiative.evidences.map((ev) => {
+                    const linkedTask = initiative.tasks.find((t) => t.id === ev.taskId);
+                    return (
+                      <div
+                        key={ev.id}
+                        style={{
+                          padding: '1rem',
+                          borderRadius: 'var(--kiz-radius)',
+                          border: '1px solid var(--kiz-border)',
+                          backgroundColor: ev.status === 'CONGELADA_DEVUELTA' ? '#fff7ed' : '#ffffff',
+                          borderLeft: ev.status === 'CONGELADA_DEVUELTA' ? '4px solid #ea580c' : '4px solid var(--kiz-success)'
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.35rem', flexWrap: 'wrap', gap: '0.4rem' }}>
+                          <span style={{ fontWeight: 700, fontSize: '0.9rem', color: 'var(--kiz-text)' }}>
+                            {ev.title}
                           </span>
-                          <span style={{
-                            fontSize: '0.68rem',
-                            fontWeight: 700,
-                            padding: '0.15rem 0.5rem',
-                            borderRadius: 'var(--kiz-radius-xs)',
-                            backgroundColor: ev.status === 'CONGELADA_DEVUELTA' ? '#fed7aa' : '#bbf7d0',
-                            color: ev.status === 'CONGELADA_DEVUELTA' ? '#9a3412' : '#14532d'
-                          }}>
-                            {ev.status === 'CONGELADA_DEVUELTA' ? 'CONGELADA (DEVUELTA)' : 'ACTIVA'}
-                          </span>
+                          <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+                            {linkedTask && (
+                              <span style={{
+                                fontSize: '0.68rem',
+                                fontWeight: 700,
+                                padding: '0.15rem 0.5rem',
+                                borderRadius: 'var(--kiz-radius-xs)',
+                                backgroundColor: '#eff6ff',
+                                color: '#1e40af'
+                              }}>
+                                Paso {linkedTask.step} &middot; Sem {linkedTask.week}
+                              </span>
+                            )}
+                            <span style={{
+                              fontSize: '0.68rem',
+                              fontWeight: 700,
+                              padding: '0.15rem 0.5rem',
+                              borderRadius: 'var(--kiz-radius-xs)',
+                              backgroundColor: ev.version === 'v2.0' ? '#dcfce7' : '#f1f5f9',
+                              color: ev.version === 'v2.0' ? '#14532d' : '#334155'
+                            }}>
+                              {ev.version}
+                            </span>
+                            <span style={{
+                              fontSize: '0.68rem',
+                              fontWeight: 700,
+                              padding: '0.15rem 0.5rem',
+                              borderRadius: 'var(--kiz-radius-xs)',
+                              backgroundColor: ev.status === 'CONGELADA_DEVUELTA' ? '#fed7aa' : '#bbf7d0',
+                              color: ev.status === 'CONGELADA_DEVUELTA' ? '#9a3412' : '#14532d'
+                            }}>
+                              {ev.status === 'CONGELADA_DEVUELTA' ? 'CONGELADA (DEVUELTA)' : 'ACTIVA'}
+                            </span>
+                          </div>
                         </div>
+
+                        {linkedTask && (
+                          <div style={{ fontSize: '0.74rem', color: 'var(--kiz-primary)', fontWeight: 600, marginBottom: '0.25rem' }}>
+                            Acción del plan: {linkedTask.title}
+                          </div>
+                        )}
+
+                        <p style={{ fontSize: '0.8rem', color: 'var(--kiz-text-muted)', marginBottom: '0.4rem' }}>
+                          {ev.urlOrDescription}
+                        </p>
+                        <div style={{ fontSize: '0.7rem', color: 'var(--kiz-text-subtle)' }}>
+                          Tipo: <strong>{ev.type}</strong> &middot; Subido por: <strong>{ev.uploadedBy}</strong> &middot; Fecha: {ev.uploadedAt.split('T')[0]}
+                        </div>
+
+                        <EvidenceMediaPreview evidence={ev} />
                       </div>
-                      <p style={{ fontSize: '0.8rem', color: 'var(--kiz-text-muted)', marginBottom: '0.4rem' }}>
-                        {ev.urlOrDescription}
-                      </p>
-                      <div style={{ fontSize: '0.7rem', color: 'var(--kiz-text-subtle)' }}>
-                        Tipo: <strong>{ev.type}</strong> &middot; Subido por: <strong>{ev.uploadedBy}</strong> &middot; Fecha: {ev.uploadedAt.split('T')[0]}
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               ) : (
                 <div className="kiz-alert kiz-alert-info">
-                  <span>ℹ️</span>
                   <div>No hay evidencias registradas todavía en esta iniciativa.</div>
                 </div>
               )}
 
-              {/* Formulario para Cargar Nueva Evidencia */}
-              <div style={{
-                backgroundColor: 'var(--kiz-surface-subtle)',
-                padding: '1rem',
-                borderRadius: 'var(--kiz-radius)',
-                border: '1px dashed var(--kiz-border)'
-              }}>
-                <div style={{ fontSize: '0.85rem', fontWeight: 700, marginBottom: '0.5rem' }}>
-                  + Adjuntar Nuevo Registro Fotográfico o Medición Gemba
+              {/* Formulario para Cargar Nueva Evidencia Multimedia por Acción */}
+              <form
+                onSubmit={handleSaveEvidence}
+                style={{
+                  backgroundColor: 'var(--kiz-surface-subtle)',
+                  padding: '1rem',
+                  borderRadius: 'var(--kiz-radius)',
+                  border: '1px dashed var(--kiz-border)'
+                }}
+              >
+                <div style={{ fontSize: '0.85rem', fontWeight: 700, marginBottom: '0.6rem', color: 'var(--kiz-primary)' }}>
+                  + Adjuntar Evidencia Multimedia por Acción del Plan
                 </div>
-                <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '0.5rem', marginBottom: '0.5rem' }}>
+
+                {initiative.tasks.length > 0 && (
+                  <div style={{ marginBottom: '0.5rem' }}>
+                    <label htmlFor="ev-task-select" className="kiz-label">
+                      Acción del Plan de Trabajo Asociada *
+                    </label>
+                    <select
+                      id="ev-task-select"
+                      value={selectedTaskId}
+                      onChange={(e) => setSelectedTaskId(e.target.value)}
+                      className="kiz-select"
+                      required
+                    >
+                      {initiative.tasks.map((t) => {
+                        const hasEv = initiative.evidences.some(
+                          (ev) => ev.status === 'ACTIVA' && ev.taskId === t.id
+                        );
+                        return (
+                          <option key={t.id} value={t.id}>
+                            [Paso {t.step} · Sem {t.week}] {t.title} {hasEv ? '(Cubierta)' : '(Falta evidencia)'}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+                )}
+
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '0.5rem', marginBottom: '0.5rem' }}>
                   <input
                     type="text"
-                    placeholder="Título de la evidencia (ej. Medición de temperatura pos-instalación)"
+                    placeholder="Título de la evidencia (ej. Video prueba en estación 4)"
                     value={newEvidenceTitle}
                     onChange={(e) => setNewEvidenceTitle(e.target.value)}
                     className="kiz-input"
@@ -889,96 +1607,114 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                     <option value="GRAFICA_CONTROL">Gráfica de Control</option>
                   </select>
                 </div>
+
+                <div style={{ marginBottom: '0.5rem' }}>
+                  <label htmlFor="ev-media-file" className="kiz-label">
+                    Archivo Multimedia (Fotos, Videos, PDF, Excel, Word — máx. 50 MB)
+                  </label>
+                  <input
+                    id="ev-media-file"
+                    type="file"
+                    accept="image/*,video/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt"
+                    onChange={(e) => setSelectedMediaFile(e.target.files?.[0] || null)}
+                    className="kiz-input"
+                    style={{ padding: '0.35rem' }}
+                  />
+                  {selectedMediaFile && (
+                    <span style={{ fontSize: '0.72rem', color: 'var(--kiz-success)', fontWeight: 600 }}>
+                      Seleccionado: {selectedMediaFile.name} ({Math.max(1, Math.round(selectedMediaFile.size / 1024))} KB)
+                    </span>
+                  )}
+                </div>
+
                 <textarea
                   rows={2}
-                  placeholder="Detalles técnicos, notas de inspección presencial y firmas..."
+                  placeholder="Detalles técnicos, notas de inspección y mediciones..."
                   value={newEvidenceText}
                   onChange={(e) => setNewEvidenceText(e.target.value)}
                   className="kiz-textarea"
                   style={{ marginBottom: '0.5rem' }}
                 />
+
                 <button
-                  type="button"
-                  onClick={() => {
-                    if (!newEvidenceTitle.trim()) return;
-                    const newEv: Evidence = {
-                      id: `ev-${Date.now()}`,
-                      title: newEvidenceTitle.trim(),
-                      type: newEvidenceType,
-                      version: initiative.state === 'DEVUELTA_PARA_AJUSTES' ? 'v2.0' : 'v1.0',
-                      status: 'ACTIVA',
-                      urlOrDescription: newEvidenceText.trim() || 'Medición realizada directamente en línea de producción.',
-                      uploadedBy: currentUser.name,
-                      uploadedAt: new Date().toISOString()
-                    };
-                    const updated = {
-                      ...initiative,
-                      evidences: [...initiative.evidences, newEv],
-                      updatedAt: new Date().toISOString()
-                    };
-                    const all = StorageService.getInitiativesRaw();
-                    const updatedList = all.map((it) => (it.id === updated.id ? updated : it));
-                    StorageService.saveInitiativesRaw(updatedList);
-                    setInitiative(updated);
-                    onInitiativeUpdated(updated);
-                    setNewEvidenceTitle('');
-                    setNewEvidenceText('');
-                    setSuccessBanner('Nueva evidencia anexada exitosamente.');
-                  }}
+                  type="submit"
+                  disabled={isSavingEvidence}
                   className="kiz-btn kiz-btn-primary kiz-btn-sm"
                 >
-                  Guardar Evidencia en Bóveda
+                  {isSavingEvidence ? 'Guardando archivo...' : 'Guardar Evidencia en Bóveda'}
                 </button>
-              </div>
+              </form>
             </div>
           )}
 
           {/* TAB 4: OBSERVACIONES Y RETROALIMENTACIÓN FORMATIVA */}
-          {(activeTab === 'observations' || activeTab === 'mentorship') && (
+          {activeTab === 'observations' && (
             <div>
-              {/* Hilo de Retroalimentación de Mentor */}
               <div style={{ marginBottom: '1.25rem' }}>
-                <h3 style={{ fontSize: '1rem', marginBottom: '0.75rem' }}>Hilo de Retroalimentación Formativa</h3>
+                <h3 style={{ fontSize: '1rem', marginBottom: '0.75rem' }}>Hilo de Retroalimentación Formativa y Dictámenes</h3>
 
                 {initiative.feedbackList.length > 0 ? (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginBottom: '1rem' }}>
-                    {initiative.feedbackList.map((fb) => (
-                      <div
-                        key={fb.id}
-                        style={{
-                          padding: '0.85rem',
-                          borderRadius: 'var(--kiz-radius)',
-                          backgroundColor: fb.type === 'DEVOLUCION' ? '#fff7ed' : '#ffffff',
-                          border: '1px solid var(--kiz-border)',
-                          borderLeft: fb.type === 'DEVOLUCION' ? '4px solid #ea580c' : '4px solid var(--kiz-primary)'
-                        }}
-                      >
-                        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem', marginBottom: '0.25rem' }}>
-                          <strong>{fb.mentorName}</strong>
-                          <span style={{ color: 'var(--kiz-text-subtle)' }}>{fb.createdAt.split('T')[0]}</span>
+                    {initiative.feedbackList.map((fb) => {
+                      const borderColor =
+                        fb.type === 'RECHAZO'
+                          ? '#dc2626'
+                          : fb.type === 'DEVOLUCION'
+                          ? '#ea580c'
+                          : fb.type === 'EVALUACION_K3' || fb.type === 'APROBACION'
+                          ? '#16a34a'
+                          : 'var(--kiz-primary)';
+                      const bgColor =
+                        fb.type === 'RECHAZO'
+                          ? '#fef2f2'
+                          : fb.type === 'DEVOLUCION'
+                          ? '#fff7ed'
+                          : fb.type === 'EVALUACION_K3' || fb.type === 'APROBACION'
+                          ? '#f0fdf4'
+                          : '#ffffff';
+
+                      return (
+                        <div
+                          key={fb.id}
+                          style={{
+                            padding: '0.85rem',
+                            borderRadius: 'var(--kiz-radius)',
+                            backgroundColor: bgColor,
+                            border: '1px solid var(--kiz-border)',
+                            borderLeft: `4px solid ${borderColor}`
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem', marginBottom: '0.25rem', gap: '0.5rem', flexWrap: 'wrap' }}>
+                            <span>
+                              <strong>{fb.mentorName}</strong>{' '}
+                              <span style={{ fontSize: '0.68rem', fontWeight: 700, color: borderColor }}>
+                                ({fb.type})
+                              </span>
+                            </span>
+                            <span style={{ color: 'var(--kiz-text-subtle)' }}>{fb.createdAt.split('T')[0]}</span>
+                          </div>
+                          <p style={{ fontSize: '0.825rem', color: 'var(--kiz-text)' }}>
+                            {fb.comment}
+                          </p>
                         </div>
-                        <p style={{ fontSize: '0.825rem', color: 'var(--kiz-text)' }}>
-                          {fb.comment}
-                        </p>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 ) : (
                   <p style={{ fontSize: '0.8rem', color: 'var(--kiz-text-subtle)', marginBottom: '1rem' }}>
-                    Aún no hay notas de mentoría registradas.
+                    Aún no hay observaciones ni dictámenes registrados.
                   </p>
                 )}
 
-                {/* Formulario de Comentario de Mentor */}
                 <form onSubmit={handleAddFeedback}>
                   <label htmlFor="mentor-comment" className="kiz-label">
-                    Agregar Observación o Recomendación Formativa:
+                    Agregar Observación o Recomendación:
                   </label>
                   <textarea
                     id="mentor-comment"
                     rows={2}
                     className="kiz-textarea"
-                    placeholder="Escribe tu recomendación de mejora para el participante..."
+                    placeholder="Escribe una nota u observación para el seguimiento de la iniciativa..."
                     value={feedbackInput}
                     onChange={(e) => setFeedbackInput(e.target.value)}
                     style={{ marginBottom: '0.5rem' }}
@@ -1054,7 +1790,9 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
                   borderRadius: 'var(--kiz-radius)',
                   display: 'flex',
                   alignItems: 'center',
-                  justifyContent: 'space-between'
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: '0.5rem'
                 }}>
                   <div>
                     <div style={{ fontSize: '0.75rem', fontWeight: 800, color: '#0891b2' }}>
@@ -1085,25 +1823,32 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
           </button>
         </div>
 
-        {/* Barra Fija Inferior en Móvil (Thumb-Zone Sticky Action Bar) */}
+        {/* Barra Fija Inferior en Móvil (solo muestra botones si el rol puede ejecutar acción) */}
         <div className="kiz-sticky-action-bar" aria-label="Acción móvil en zona del pulgar">
-          {nextAction.isMultiAction && nextAction.renderCustom ? (
-            <div style={{ flex: 1, minWidth: 0 }}>
-              {nextAction.renderCustom()}
-            </div>
+          {!nextAction.isReadOnly ? (
+            nextAction.isMultiAction && nextAction.renderCustom ? (
+              <div style={{ flex: 1, minWidth: 0 }}>
+                {nextAction.renderCustom()}
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={nextAction.onExecute}
+                className="kiz-btn"
+                style={{
+                  backgroundColor: nextAction.buttonColor || 'var(--kiz-primary)',
+                  color: '#ffffff',
+                  fontWeight: 700,
+                  flex: 1
+                }}
+              >
+                {nextAction.buttonText}
+              </button>
+            )
           ) : (
-            <button
-              onClick={nextAction.onExecute}
-              className="kiz-btn"
-              style={{
-                backgroundColor: nextAction.buttonColor || 'var(--kiz-primary)',
-                color: '#ffffff',
-                fontWeight: 700,
-                flex: 1
-              }}
-            >
-              {nextAction.buttonText}
-            </button>
+            <div style={{ flex: 1, fontSize: '0.75rem', fontWeight: 600, color: 'var(--kiz-text-muted)' }}>
+              {nextActionDescriptor.readOnlyNotice}
+            </div>
           )}
           <button
             type="button"
@@ -1116,7 +1861,22 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
           </button>
         </div>
       </div>
-    </div>
 
+      {/* Modal de Confirmación Previa */}
+      <ConfirmActionModal
+        isOpen={Boolean(pendingConfirm)}
+        title={pendingConfirm?.title || ''}
+        message={pendingConfirm?.message || ''}
+        confirmLabel={pendingConfirm?.confirmLabel || 'Confirmar'}
+        variant={pendingConfirm?.variant || 'primary'}
+        onCancel={() => setPendingConfirm(null)}
+        onConfirm={() => {
+          if (!pendingConfirm) return;
+          const { action, payload } = pendingConfirm;
+          setPendingConfirm(null);
+          handleExecuteAction(action, payload);
+        }}
+      />
+    </div>
   );
 };

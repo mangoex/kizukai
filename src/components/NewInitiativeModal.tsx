@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { StrategicGuideline, User, Initiative } from '../types/index.ts';
 import { StorageService } from '../services/storageService.ts';
+import { ConfirmActionModal } from './ConfirmActionModal.tsx';
 
 interface NewInitiativeModalProps {
   isOpen: boolean;
@@ -29,6 +30,7 @@ export const NewInitiativeModal: React.FC<NewInitiativeModalProps> = ({
 
   // Verificación Cero Inversión
   const [zeroInvestmentChecked, setZeroInvestmentChecked] = useState(false);
+  const [confirmSubmitOpen, setConfirmSubmitOpen] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
   if (!isOpen) return null;
@@ -433,7 +435,7 @@ export const NewInitiativeModal: React.FC<NewInitiativeModalProps> = ({
               <button
                 type="button"
                 disabled={!zeroInvestmentChecked}
-                onClick={() => handleSave(false)}
+                onClick={() => setConfirmSubmitOpen(true)}
                 className="kiz-btn kiz-btn-accent"
                 title="Envía la iniciativa a POR_APROBAR para filtro técnico de Coordinación"
               >
@@ -443,6 +445,19 @@ export const NewInitiativeModal: React.FC<NewInitiativeModalProps> = ({
           )}
         </div>
       </div>
+
+      <ConfirmActionModal
+        isOpen={confirmSubmitOpen}
+        title="Confirmar envío de propuesta"
+        message="¿Seguro de que quiere enviar esta propuesta a revisión técnica?"
+        confirmLabel="Sí, enviar a revisión"
+        variant="accent"
+        onCancel={() => setConfirmSubmitOpen(false)}
+        onConfirm={() => {
+          setConfirmSubmitOpen(false);
+          handleSave(false);
+        }}
+      />
     </div>
   );
 };

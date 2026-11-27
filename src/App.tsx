@@ -61,16 +61,22 @@ export const App: React.FC = () => {
     switch (currentUser.role) {
       case 'PARTICIPANT':
         return initiatives.filter((i) => i.state === 'BORRADOR' || i.state === 'DEVUELTA_PARA_AJUSTES').length;
-      case 'MENTOR':
+      case 'MENTOR': {
+        const allowInit = StorageService.isMentorInitialApprovalEnabled(currentUser.tenantId);
         return initiatives.filter((i) =>
-          i.state === 'PENDIENTE_PLAN_IMPLEMENTACION' ||
-          i.state === 'PENDIENTE_RESULTADOS' ||
-          i.state === 'POR_EVALUAR'
+          (i.mentorId === currentUser.id && (
+            i.state === 'PENDIENTE_PLAN_IMPLEMENTACION' ||
+            i.state === 'PENDIENTE_RESULTADOS' ||
+            i.state === 'POR_EVALUAR'
+          )) ||
+          (allowInit && i.state === 'POR_APROBAR')
         ).length;
+      }
       case 'COORDINATOR':
         return initiatives.filter((i) =>
           i.state === 'POR_APROBAR' ||
           i.state === 'PENDIENTE_ASIGNACION_MENTOR' ||
+          i.state === 'POR_DOCUMENTAR' ||
           i.isStagnant
         ).length;
       case 'CONSULTANT':

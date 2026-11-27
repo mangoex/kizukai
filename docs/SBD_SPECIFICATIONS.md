@@ -3,25 +3,27 @@
 ## 1. Reglas de Negocio Innegociables (Invariantes Kizukai)
 1. **RN-01 (Cero Inversión en K2):** Ninguna iniciativa puede transitar de `BORRADOR` a `POR_APROBAR` ni superar el Filtro Técnico si `zero_investment_confirmed` es `false` (`ZeroInvestmentRequiredException`).
 2. **RN-02 (Ventana Improrrogable de 8 Semanas):** El plan de trabajo (`work_activities`) no puede superar 56 días calendario entre la fecha de inicio más temprana y la fecha de término más tardía (`MaxImplementationWindowExceededException`).
-3. **RN-03 (Auditoría Presencial Gemba 5S):** El avance de `POR_EVALUAR` a `POR_DOCUMENTAR` se bloquea si no existe evidencia del entregable `DELIV_CHECKLIST_5S` firmada en sitio y validación de Finanzas (`EvaluationPrerequisitesNotMetException` / `MissingGembaAuditChecklistException`).
-4. **RN-04 (Devolución No Destructiva y Versionamiento):** Toda devolución exige comentario técnico $\ge 20$ caracteres (`InsufficientReturnFeedbackException` / `InsufficientFeedbackCommentException`), transita a `DEVUELTA_PARA_AJUSTES`, congela las evidencias previas (`is_frozen = true`) y exige que la corrección incremente `version_number` (`v1` $\rightarrow$ `v2`).
-5. **RN-05 (Seguridad Multi-Tenant y MFA):** Roles privilegiados (`COORDINATOR`, `CONSULTANT`, `TECH_ADMIN`) requieren `mfaVerified = true` (`MFARequiredException`). Ningún usuario de un tenant puede leer o mutar recursos de otro tenant (`CrossTenantAccessDeniedException` / `TenantIsolationViolationException`).
+3. **RN-03 (Evaluación K3 con Dictamen del Mentor — Sin Auditoría 5S):** El avance de `POR_EVALUAR` a `POR_DOCUMENTAR` requiere obligatoriamente el dictamen/retroalimentación técnica del Mentor ($\ge 20$ caracteres) evaluando los resultados K3. Queda eliminada la obligatoriedad del checklist y firma 5S.
+4. **RN-04 (Devolución No Destructiva y Versionamiento):** Toda devolución o rechazo exige comentario técnico $\ge 20$ caracteres (`InsufficientReturnFeedbackException` / `InsufficientFeedbackCommentException`). Al devolver un plan (`PENDIENTE_PLAN_IMPLEMENTACION`), `return_target_state_id` conserva `'PENDIENTE_PLAN_IMPLEMENTACION'`; al devolver resultados (`PENDIENTE_RESULTADOS` / `POR_EVALUAR`), conserva `'PENDIENTE_RESULTADOS'`, congela las evidencias previas (`is_frozen = true`) y exige que la corrección incremente `version_number` (`v1` $\rightarrow$ `v2`).
+5. **RN-05 (Seguridad Multi-Tenant, RBAC Estricto y MFA):** Roles privilegiados (`COORDINATOR`, `CONSULTANT`, `TECH_ADMIN`) requieren `mfaVerified = true` (`MFARequiredException`). Ningún usuario de un tenant puede leer o mutar recursos de otro tenant (`CrossTenantAccessDeniedException` / `TenantIsolationViolationException`). `PARTICIPANT` tiene prohibida cualquier acción de aprobación, rechazo, asignación de mentor, validación de plan, evaluación K3 o publicación de POE. `MENTOR` solo opera iniciativas asignadas a su ID (`mentorId === user.id`).
+6. **RN-06 (Evidencia Multimedia Obligatoria por Acción del Plan):** Antes de notificar término de obra (`NOTIFICAR_TERMINO_OBRA`), cada acción registrada en el plan de trabajo (`tasks`) debe contar con al menos una evidencia activa (`status = 'ACTIVA'`) vinculada (`taskId`), con soporte multimedia (fotos, videos, PDF y documentos).
+7. **RN-07 (Confirmación Explícita de Acciones Críticas):** Toda transición de estado en interfaz requiere confirmación explícita del usuario mediante diálogo modal antes de ejecutarse.
 
 ## 2. Matriz de Transiciones y Condiciones de Guarda
 
 | Estado Origen | Evento Desencadenante | Estado Destino | Rol Autorizado | Condición de Guarda (Backend Guard) |
 | :--- | :--- | :--- | :--- | :--- |
 | `BORRADOR` | `ENVIAR_A_REVISION` | `POR_APROBAR` | `PARTICIPANT` | Campos `k0`, `k1`, `k2`, `k3` completos + `zero_investment_confirmed = true`; genera folio `KIZ-YYYY-XXXX`. |
-| `POR_APROBAR` | `APROBAR_FILTRO_TECNICO` | `PENDIENTE_ASIGNACION_MENTOR` | `COORDINATOR`, `CONSULTANT` | Validación afirmativa de Cero Inversión y normativas de seguridad (NOM/ISO). |
-| `POR_APROBAR` | `RECHAZAR_IDEA` | `RECHAZADA` | `COORDINATOR`, `CONSULTANT` | Justificación técnica obligatoria en bitácora de auditoría. |
+| `POR_APROBAR` | `APROBAR_FILTRO_TECNICO` | `PENDIENTE_ASIGNACION_MENTOR` | `COORDINATOR`, `CONSULTANT` *(y `MENTOR` si `allowMentorInitialApproval=true`)* | Validación afirmativa de Cero Inversión y política organizacional vigente. |
+| `POR_APROBAR` | `RECHAZAR_IDEA` | `RECHAZADA` | `COORDINATOR`, `CONSULTANT` *(y `MENTOR` si `allowMentorInitialApproval=true`)* | Retroalimentación obligatoria $\ge 20$ caracteres registrada en observaciones y bitácora. |
 | `PENDIENTE_ASIGNACION_MENTOR` | `ASIGNAR_MENTOR` | `PENDIENTE_PLAN_IMPLEMENTACION` | `COORDINATOR` | El mentor pertenece a la misma `organization_id`, tiene rol `MENTOR` y `is_active = true`. |
-| `PENDIENTE_PLAN_IMPLEMENTACION` | `VALIDAR_PLAN` | `EN_IMPLEMENTACION` | `MENTOR` | Actividades desglosadas con duración total $\le 8$ semanas (56 días). |
-| `PENDIENTE_PLAN_IMPLEMENTACION` | `SOLICITAR_AJUSTE_PLAN` | `DEVUELTA_PARA_AJUSTES` | `MENTOR` | Comentario obligatorio $\ge 20$ caracteres; guarda `return_target_state_id = 'PENDIENTE_PLAN_IMPLEMENTACION'`. |
-| `EN_IMPLEMENTACION` | `NOTIFICAR_TERMINO_OBRA` | `PENDIENTE_RESULTADOS` | `PARTICIPANT` | Todas las tareas en `work_activities` tienen `completion_percent = 100`. |
-| `PENDIENTE_RESULTADOS` | `ENVIAR_A_EVALUACION` | `POR_EVALUAR` | `PARTICIPANT` | Al menos 2 evidencias obligatorias adjuntas (registro K0 previo y registro K3 actual). |
-| `POR_EVALUAR` | `DEVOLVER_EVIDENCIA` | `DEVUELTA_PARA_AJUSTES` | `MENTOR` | Nota obligatoria $\ge 20$ caracteres; congela evidencias previas; `return_target_state_id = 'PENDIENTE_RESULTADOS'`. |
-| `POR_EVALUAR` | `APROBAR_EVALUACION_K3` | `POR_DOCUMENTAR` | `MENTOR`, `COORDINATOR` | Lista de verificación 5S del *Gemba* (`DELIV_CHECKLIST_5S`) firmada y validada + visto bueno de Costos. |
-| `POR_DOCUMENTAR` | `PUBLICAR_ESTANDAR_POE` | `FINALIZADA` | `COORDINATOR`, `CONSULTANT` | Archivo de nuevo POE (`DELIV_NEW_SOP`) subido y catalogado; asigna `closed_at`. |
+| `PENDIENTE_PLAN_IMPLEMENTACION` | `VALIDAR_PLAN` | `EN_IMPLEMENTACION` | `MENTOR` (asignado) | Actividades desglosadas con duración total $\le 8$ semanas (56 días). |
+| `PENDIENTE_PLAN_IMPLEMENTACION` | `SOLICITAR_AJUSTE_PLAN` | `DEVUELTA_PARA_AJUSTES` | `MENTOR` (asignado) | Comentario obligatorio $\ge 20$ caracteres; guarda `return_target_state_id = 'PENDIENTE_PLAN_IMPLEMENTACION'`. |
+| `EN_IMPLEMENTACION` | `NOTIFICAR_TERMINO_OBRA` | `PENDIENTE_RESULTADOS` | `PARTICIPANT` | Todas las tareas del plan cuentan con al menos 1 evidencia activa vinculada (`taskId`). |
+| `PENDIENTE_RESULTADOS` | `ENVIAR_A_EVALUACION` | `POR_EVALUAR` | `PARTICIPANT` | Evidencias por acción completas y listas para dictamen del mentor. |
+| `POR_EVALUAR` | `DEVOLVER_EVIDENCIA` | `DEVUELTA_PARA_AJUSTES` | `MENTOR` (asignado) | Nota obligatoria $\ge 20$ caracteres; congela evidencias previas; `return_target_state_id = 'PENDIENTE_RESULTADOS'`. |
+| `POR_EVALUAR` | `APROBAR_EVALUACION_K3` | `POR_DOCUMENTAR` | `MENTOR` (asignado) | Dictamen/retroalimentación obligatoria del mentor $\ge 20$ caracteres (sin auditoría 5S). |
+| `POR_DOCUMENTAR` | `PUBLICAR_ESTANDAR_POE` | `FINALIZADA` | `COORDINATOR`, `CONSULTANT` | Código y título de POE (`DELIV_NEW_SOP`) publicados; visible en pestaña dedicada "Por documentar". |
 | `DEVUELTA_PARA_AJUSTES` | `REMITIR_CORRECCION` | Estado Previo Origen | `PARTICIPANT` | Nueva versión de entregable (`version_number + 1`) cargada sin sobreescribir historial. |
 | Cualquier estado activo | `CANCELAR_INICIATIVA` | `CANCELADA` | `COORDINATOR`, `CONSULTANT` | Dictamen formal de cancelación justificada firmado por gerencia. |
 
@@ -36,9 +38,9 @@
   5. *Bitácora de Trazabilidad Histórica:* Eventos inmutables de `state_transition_history`.
 
 ## 4. Especificación de las 4 Bandejas por Rol
-1. **Bandeja del Participante (`PARTICIPANT`):** Subgrupos: *Borradores pendientes de envío*, *Iniciativas con observaciones por corregir (`DEVUELTA_PARA_AJUSTES`)*, *Iniciativas en implementación activa* e *Iniciativas finalizadas y estandarizadas*.
-2. **Bandeja del Mentor (`MENTOR`):** Priorizada por urgencia cronológica: *Entregables pendientes de revisión*, *Auditorías de Gemba programadas*, *Iniciativas próximas a vencer en la ventana de 8 semanas* e *Iniciativas rezagadas*.
-3. **Bandeja del Coordinador (`COORDINATOR`):** Orientada a control de gestión: *Ideas nuevas pendientes de filtro técnico (`POR_APROBAR`)*, *Iniciativas aprobadas sin mentor asignado (`PENDIENTE_ASIGNACION_MENTOR`)*, *Iniciativas con alerta de estancamiento (> 7 días sin actividad)* y *Resumen de avance contra metas de la cohorte*.
+1. **Bandeja del Participante (`PARTICIPANT`):** Subgrupos: *Observaciones (`DEVUELTA_PARA_AJUSTES`)*, *Pendientes de Revisión (`POR_APROBAR`, `PENDIENTE_ASIGNACION_MENTOR`, `PENDIENTE_PLAN_IMPLEMENTACION`, `PENDIENTE_RESULTADOS`, `POR_EVALUAR`, `POR_DOCUMENTAR`)*, *Borradores*, *En Implementación (`EN_IMPLEMENTACION`)*, *Finalizadas (`FINALIZADA`)* y *Rechazadas (`RECHAZADA`)*.
+2. **Bandeja del Mentor (`MENTOR`):** Aislada estrictamente a iniciativas asignadas (`mentorId === currentUser.id`): *Entregables por Revisar*, *(opcional si `allowMentorInitialApproval`: Por Aprobar)*, *En Seguimiento (`EN_IMPLEMENTACION`, `DEVUELTA_PARA_AJUSTES`, `POR_DOCUMENTAR`)*, *Por Vencer*, *Rezagadas (+7 días)* y *Finalizadas*.
+3. **Bandeja del Coordinador (`COORDINATOR`):** Orientada a control de gestión: *Pendientes de revisión técnica (`POR_APROBAR`)*, *Pendientes de asignar mentor (`PENDIENTE_ASIGNACION_MENTOR`)*, *Por documentar (`POR_DOCUMENTAR`)*, *Sin avances en más de 7 días* y *Grupo 2026*.
 4. **Bandeja del Consultor Kizukai (`CONSULTANT`):** Visión global multiempresa: *Consolidado de empresas cliente*, *Semáforo de cumplimiento metodológico por cohorte* y *Directorio de mejores prácticas K2/K3 elegibles para replicación corporativa*.
 
 ## 5. Especificación de los 3 Reportes Prioritarios y Reglas de Exportación
@@ -57,7 +59,7 @@ La arquitectura **Mobile-First Web App / PWA** de Kizukai adapta la ergonomía t
   - `width >= 1024px` $\rightarrow$ `DESKTOP` (`showBottomNav: false`, `useBottomSheetModals: false`, `useCardTables: false`), preservando intactos el Sidebar fijo, Topbar y tablas densas de escritorio.
 - **`CA-MOB-02` (Divulgación Progresiva por Rol — 5 Modos Móviles Dedicados):**
   - `PARTICIPANT`: **"Modo Gemba Express"** — CTA `+ Nueva Idea K2 (3 Pasos)`, píldoras rápidas de ajuste e implementación.
-  - `MENTOR`: **"Modo Gemba Walk & 5S"** — CTA `Evaluar Entregable / 5S`, píldoras de evaluación K3 y planes $\le 8$ semanas.
+  - `MENTOR`: **"Modo Gemba Walk & Evaluación"** — CTA `Evaluar Entregable / K3`, píldoras de evaluación K3, seguimiento y finalizadas (sin auditoría 5S).
   - `COORDINATOR`: **"Modo Triage & Asignación"** — CTA `Triage de Bandeja`, aprobación de filtro técnico de 1 toque y asignación rápida de mentor.
   - `CONSULTANT`: **"Modo Pulso Ejecutivo"** — CTA `Exportar Sabana C (.xlsx)`, lectura ejecutiva multiempresa y mejores prácticas K3.
   - `TECH_ADMIN`: **"Modo Pocket Control & RBAC"** — CTA `Verificar Estado MFA & Tenants`, `allowQuickCardActions = false` (bloqueado de contenido funcional).
@@ -71,7 +73,7 @@ La arquitectura **Mobile-First Web App / PWA** de Kizukai adapta la ergonomía t
   - `COORDINATOR` en `POR_APROBAR` $\rightarrow$ `APROBAR_FILTRO_1TAP`.
   - `COORDINATOR` en `PENDIENTE_ASIGNACION_MENTOR` $\rightarrow$ `ASIGNAR_MENTOR_RAPIDO`.
   - `MENTOR` en `PENDIENTE_PLAN_IMPLEMENTACION` $\rightarrow$ `VALIDAR_PLAN_RAPIDO`.
-  - `MENTOR` en `POR_EVALUAR` $\rightarrow$ `FIRMAR_5S_Y_APROBAR_K3`.
+  - `MENTOR` en `POR_EVALUAR` $\rightarrow$ `EVALUAR_Y_APROBAR_K3` (con dictamen obligatorio del mentor y hoja de confirmación, sin 5S).
 - **`CA-MOB-05` (Paridad de Invariantes y Gobernanza RBAC en Móvil):**
-  - Todas las acciones rápidas móviles respetan las invariantes del motor de dominio (Cero Inversión, ventana de 8 semanas / 56 días, comentario mínimo de 20 caracteres en devolución, checklist Gemba 5S y bloqueo total de acciones operativas para `TECH_ADMIN` con `NINGUNA_ACCION_OPERATIVA`).
+  - Todas las acciones rápidas móviles respetan las invariantes del motor de dominio (Cero Inversión, ventana de 8 semanas / 56 días, comentario mínimo de 20 caracteres en devolución/rechazo/evaluación K3, evidencia por acción y bloqueo total de acciones operativas para `TECH_ADMIN` con `NINGUNA_ACCION_OPERATIVA`, así como bloqueo de aprobación/evaluación para `PARTICIPANT`).
 

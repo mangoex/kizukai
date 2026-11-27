@@ -1,7 +1,14 @@
 import React, { useState } from 'react';
 import { Initiative, User } from '../types/index.ts';
 import { InitiativeCard } from './InitiativeCard.tsx';
-import { getMobileRoleProfile, COORDINATOR_QUEUES } from '../domain/mobileUxEngine.ts';
+import {
+  getMobileRoleProfile,
+  getParticipantSubgroups,
+  getMentorSubgroups,
+  getCoordinatorSubgroups,
+  RoleQueueSubgroup,
+} from '../domain/mobileUxEngine.ts';
+import { StorageService } from '../services/storageService.ts';
 
 interface RoleQueuesProps {
   currentUser: User;
@@ -79,116 +86,17 @@ export const RoleQueues: React.FC<RoleQueuesProps> = ({
     scopedInitiatives = initiatives.filter((i) => i.tenantId === selectedPlantFilter);
   }
 
-  // Definición de subgrupos según Sección 4 del PRD
-  let subgroups: { id: string; label: string; icon: string; items: Initiative[]; description: string }[] = [];
+  const allowMentorInitialApproval = StorageService.isMentorInitialApprovalEnabled(currentUser.tenantId);
+
+  // Definición de subgrupos por rol (centralizado en mobileUxEngine.ts)
+  let subgroups: RoleQueueSubgroup<Initiative>[] = [];
 
   if (role === 'PARTICIPANT') {
-    const drafts = scopedInitiatives.filter((i) => i.state === 'BORRADOR');
-    const returned = scopedInitiatives.filter((i) => i.state === 'DEVUELTA_PARA_AJUSTES');
-    const active = scopedInitiatives.filter((i) => i.state === 'EN_IMPLEMENTACION' || i.state === 'PENDIENTE_PLAN_IMPLEMENTACION');
-    const finalized = scopedInitiatives.filter((i) => i.state === 'FINALIZADA');
-
-    subgroups = [
-      {
-        id: 'returned',
-        label: `Observaciones (${returned.length})`,
-        icon: '',
-        items: returned,
-        description: 'Iniciativas devueltas con observaciones metodológicas para cargar Versión 2.0 de evidencias.',
-      },
-      {
-        id: 'drafts',
-        label: `Borradores (${drafts.length})`,
-        icon: '',
-        items: drafts,
-        description: 'Iniciativas en etapa inicial pendientes de envío a filtro técnico.',
-      },
-      {
-        id: 'active',
-        label: `En Implementación (${active.length})`,
-        icon: '',
-        items: active,
-        description: 'Iniciativas con plan aprobado ejecutando tareas de campo en el Gemba.',
-      },
-      {
-        id: 'finalized',
-        label: `Finalizadas (${finalized.length})`,
-        icon: '',
-        items: finalized,
-        description: 'Iniciativas exitosas con Procedimiento Operativo Estandarizado (POE) catalogado.',
-      },
-    ];
+    subgroups = getParticipantSubgroups(currentUser, scopedInitiatives);
   } else if (role === 'MENTOR') {
-    const toReview = scopedInitiatives.filter((i) =>
-      i.state === 'PENDIENTE_PLAN_IMPLEMENTACION' ||
-      i.state === 'PENDIENTE_RESULTADOS' ||
-      i.state === 'POR_EVALUAR'
-    );
-    const gembaScheduled = scopedInitiatives.filter((i) => i.state === 'POR_EVALUAR' || i.state === 'EN_IMPLEMENTACION');
-    const expiringSoon = scopedInitiatives.filter((i) => {
-      const created = new Date(i.createdAt).getTime();
-      const days = Math.floor((Date.now() - created) / (1000 * 3600 * 24));
-      return days >= 40 && i.state !== 'FINALIZADA' && i.state !== 'RECHAZADA';
-    });
-    const stagnant = scopedInitiatives.filter((i) => i.isStagnant);
-
-    subgroups = [
-      {
-        id: 'toReview',
-        label: `Entregables (${toReview.length})`,
-        icon: '',
-        items: toReview,
-        description: 'Planes de trabajo, resultados y evidencias pendientes de validación o evaluación.',
-      },
-      {
-        id: 'gemba',
-        label: `Auditorías 5S (${gembaScheduled.length})`,
-        icon: '',
-        items: gembaScheduled,
-        description: 'Verificaciones presenciales en línea y evaluación con firma digital.',
-      },
-      {
-        id: 'expiring',
-        label: `Por Vencer (${expiringSoon.length})`,
-        icon: '',
-        items: expiringSoon,
-        description: 'Iniciativas en semanas 6-8 que requieren aceleración para evitar vencimiento.',
-      },
-      {
-        id: 'stagnant',
-        label: `Rezagadas (> 7d) (${stagnant.length})`,
-        icon: '',
-        items: stagnant,
-        description: 'Proyectos que superan el umbral de 7 días sin avances registrados en tareas.',
-      },
-    ];
+    subgroups = getMentorSubgroups(currentUser, scopedInitiatives, allowMentorInitialApproval);
   } else if (role === 'COORDINATOR') {
-    const forApproval = scopedInitiatives.filter((i) => i.state === 'POR_APROBAR');
-    const needMentor = scopedInitiatives.filter((i) => i.state === 'PENDIENTE_ASIGNACION_MENTOR');
-    const stagnant = scopedInitiatives.filter((i) => i.isStagnant);
-    const cohortGoal = scopedInitiatives.filter((i) => i.state !== 'RECHAZADA' && i.state !== 'CANCELADA');
-
-    const counts: Record<string, number> = {
-      pendingTechnicalReview: forApproval.length,
-      pendingMentorAssignment: needMentor.length,
-      stagnantOver7Days: stagnant.length,
-      group2026: cohortGoal.length,
-    };
-
-    const itemsMap: Record<string, Initiative[]> = {
-      pendingTechnicalReview: forApproval,
-      pendingMentorAssignment: needMentor,
-      stagnantOver7Days: stagnant,
-      group2026: cohortGoal,
-    };
-
-    subgroups = COORDINATOR_QUEUES.map((q) => ({
-      id: q.id,
-      label: `${q.label} (${counts[q.id] ?? 0})`,
-      icon: '',
-      items: itemsMap[q.id] || [],
-      description: q.description,
-    }));
+    subgroups = getCoordinatorSubgroups(scopedInitiatives);
   } else if (role === 'CONSULTANT') {
     const orgA = scopedInitiatives.filter((i) => i.tenantId === 'ORG-A');
     const orgB = scopedInitiatives.filter((i) => i.tenantId === 'ORG-B');
@@ -224,10 +132,23 @@ export const RoleQueues: React.FC<RoleQueuesProps> = ({
     : subgroups.find((g) => g.id === selectedSubgroup) || subgroups[0];
 
   // Cálculos para Hero Card por Rol
-  const stagnantCount = scopedInitiatives.filter((i) => i.isStagnant).length;
+  const mentorScoped = role === 'MENTOR'
+    ? scopedInitiatives.filter((i) => i.mentorId === currentUser.id)
+    : scopedInitiatives;
+  const stagnantCount = mentorScoped.filter((i) => i.isStagnant).length;
   const returnedCount = scopedInitiatives.filter((i) => i.state === 'DEVUELTA_PARA_AJUSTES').length;
-  const pendingPlanCount = scopedInitiatives.filter((i) => i.state === 'PENDIENTE_PLAN_IMPLEMENTACION').length;
-  const pendingEvaluationCount = scopedInitiatives.filter((i) => i.state === 'POR_EVALUAR').length;
+  const pendingReviewParticipantCount = scopedInitiatives.filter(
+    (i) =>
+      i.state === 'POR_APROBAR' ||
+      i.state === 'PENDIENTE_ASIGNACION_MENTOR' ||
+      i.state === 'PENDIENTE_PLAN_IMPLEMENTACION' ||
+      i.state === 'PENDIENTE_RESULTADOS' ||
+      i.state === 'POR_EVALUAR' ||
+      i.state === 'POR_DOCUMENTAR'
+  ).length;
+  const pendingPlanCount = mentorScoped.filter((i) => i.state === 'PENDIENTE_PLAN_IMPLEMENTACION').length;
+  const pendingEvaluationCount = mentorScoped.filter((i) => i.state === 'POR_EVALUAR').length;
+  const pendingDocCount = scopedInitiatives.filter((i) => i.state === 'POR_DOCUMENTAR').length;
   const totalVeUsd = scopedInitiatives.reduce((acc, curr) => acc + (curr.diagnostic?.ve_annual_value || 0), 0);
 
   return (
@@ -323,12 +244,12 @@ export const RoleQueues: React.FC<RoleQueuesProps> = ({
                 {returnedCount} por corregir
               </span>
               <span>&middot;</span>
-              <span style={{ color: 'var(--kiz-text-muted)' }}>
-                {scopedInitiatives.filter((i) => i.state === 'BORRADOR').length} borradores
+              <span style={{ color: 'var(--kiz-primary)', fontWeight: 600 }}>
+                {pendingReviewParticipantCount} pendientes de revisión
               </span>
               <span>&middot;</span>
               <span style={{ color: 'var(--kiz-success)', fontWeight: 600 }}>
-                {scopedInitiatives.filter((i) => i.state === 'EN_IMPLEMENTACION').length} en campo
+                {scopedInitiatives.filter((i) => i.state === 'EN_IMPLEMENTACION').length} en implementación
               </span>
             </div>
           </div>
@@ -345,7 +266,7 @@ export const RoleQueues: React.FC<RoleQueuesProps> = ({
             gap: '0.65rem',
           }}>
             <div style={{ fontSize: '0.78rem', fontWeight: 700, color: '#166534' }}>
-              Resumen de Recorrido Gemba &amp; 5S en Piso:
+              Resumen de Mentoría y Evaluación K3 (Iniciativas asignadas a ti):
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}>
               <button
@@ -367,7 +288,7 @@ export const RoleQueues: React.FC<RoleQueuesProps> = ({
                 <span>Por Validar Plan (8 sem)</span>
               </button>
               <button
-                onClick={() => setSelectedSubgroup('gemba')}
+                onClick={() => setSelectedSubgroup('toReview')}
                 className="kiz-btn"
                 style={{
                   backgroundColor: '#ffffff',
@@ -382,7 +303,7 @@ export const RoleQueues: React.FC<RoleQueuesProps> = ({
                 }}
               >
                 <strong style={{ fontSize: '1.1rem' }}>{pendingEvaluationCount}</strong>
-                <span>Auditoría 5S / K3</span>
+                <span>Por Evaluar Resultados K3</span>
               </button>
             </div>
           </div>
@@ -406,11 +327,11 @@ export const RoleQueues: React.FC<RoleQueuesProps> = ({
               fontWeight: 700,
               color: stagnantCount > 0 ? '#9a3412' : '#1e40af',
             }}>
-              <span>Revisión y asignación de iniciativas:</span>
+              <span>Revisión, asignación y documentación POE ({pendingDocCount} por documentar):</span>
               <span>{stagnantCount > 0 ? `${stagnantCount} estancadas (+7 días)` : 'Grupo al día'}</span>
             </div>
             <p style={{ fontSize: '0.72rem', color: stagnantCount > 0 ? '#7c2d12' : '#1e3a8a', margin: 0 }}>
-              Puedes aprobar el filtro técnico Cero Inversión o asignar mentor directamente en las tarjetas inferiores.
+              Aprueba el filtro técnico Cero Inversión, asigna mentores o publica el estándar POE de las iniciativas aprobadas en K3.
             </p>
           </div>
         )}

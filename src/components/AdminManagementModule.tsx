@@ -35,6 +35,7 @@ export const AdminManagementModule: React.FC<AdminManagementModuleProps> = ({ cu
   const [newTaxId, setNewTaxId] = useState('');
   const [newIndustry, setNewIndustry] = useState('Industrial y Manufactura');
   const [newOrgConsultantId, setNewOrgConsultantId] = useState('usr-004-kasuga');
+  const [newOrgAllowMentorApproval, setNewOrgAllowMentorApproval] = useState(false);
   const [editingOrg, setEditingOrg] = useState<any | null>(null);
 
   // 3. Departamento (COORDINATOR / CONSULTANT / TECH_ADMIN)
@@ -158,6 +159,7 @@ export const AdminManagementModule: React.FC<AdminManagementModuleProps> = ({ cu
     setNewTaxId(org.taxId || '');
     setNewIndustry(org.industrySector || 'Automotriz');
     setNewOrgConsultantId(org.consultantId || (consultantsList[0]?.id || 'usr-004-kasuga'));
+    setNewOrgAllowMentorApproval(Boolean(org.allowMentorInitialApproval));
   };
 
   const handleCancelOrgEdit = () => {
@@ -167,6 +169,7 @@ export const AdminManagementModule: React.FC<AdminManagementModuleProps> = ({ cu
     setNewTaxId('');
     setNewIndustry('Industrial y Manufactura');
     setNewOrgConsultantId(consultantsList[0]?.id || 'usr-004-kasuga');
+    setNewOrgAllowMentorApproval(false);
     clearAlerts();
   };
 
@@ -183,7 +186,8 @@ export const AdminManagementModule: React.FC<AdminManagementModuleProps> = ({ cu
         taxId: newTaxId,
         industrySector: newIndustry,
         consultantId: newOrgConsultantId,
-        consultantName: selectedConsultant.name
+        consultantName: selectedConsultant.name,
+        allowMentorInitialApproval: newOrgAllowMentorApproval
       });
 
       if (res.success && res.organization) {
@@ -200,7 +204,8 @@ export const AdminManagementModule: React.FC<AdminManagementModuleProps> = ({ cu
         taxId: newTaxId,
         industrySector: newIndustry,
         consultantId: newOrgConsultantId,
-        consultantName: selectedConsultant.name
+        consultantName: selectedConsultant.name,
+        allowMentorInitialApproval: newOrgAllowMentorApproval
       });
 
       if (res.success && res.organization) {
@@ -736,6 +741,29 @@ export const AdminManagementModule: React.FC<AdminManagementModuleProps> = ({ cu
                 </span>
               </div>
 
+              {/* Política D2: Aprobación inicial por Mentores */}
+              <div style={{
+                backgroundColor: 'var(--kiz-surface-subtle)',
+                border: '1px solid var(--kiz-border)',
+                borderRadius: 'var(--kiz-radius)',
+                padding: '0.65rem 0.75rem'
+              }}>
+                <label style={{ display: 'flex', alignItems: 'flex-start', gap: '0.5rem', cursor: 'pointer', fontSize: '0.78rem' }}>
+                  <input
+                    type="checkbox"
+                    checked={newOrgAllowMentorApproval}
+                    onChange={(e) => setNewOrgAllowMentorApproval(e.target.checked)}
+                    style={{ marginTop: 3 }}
+                  />
+                  <span>
+                    <strong>Habilitar aprobación/rechazo inicial para Mentores</strong>
+                    <span style={{ display: 'block', fontSize: '0.7rem', color: 'var(--kiz-text-subtle)' }}>
+                      Si se desactiva (por defecto), solo Coordinación y Consultoría aprueban o rechazan propuestas nuevas.
+                    </span>
+                  </span>
+                </label>
+              </div>
+
               <div style={{ display: 'flex', gap: '0.5rem', marginTop: '0.5rem' }}>
                 <button
                   type="submit"
@@ -826,6 +854,16 @@ export const AdminManagementModule: React.FC<AdminManagementModuleProps> = ({ cu
                       <span>Consultor Asignado:</span>
                       <span style={{ backgroundColor: '#ffffff', padding: '0.1rem 0.45rem', borderRadius: 4, border: '1px solid var(--kiz-border-subtle)', color: 'var(--kiz-text)', fontWeight: 700 }}>
                         {getConsultantDisplayName(org)}
+                      </span>
+                      <span style={{
+                        backgroundColor: org.allowMentorInitialApproval ? '#dcfce7' : '#f1f5f9',
+                        color: org.allowMentorInitialApproval ? '#166534' : '#475569',
+                        padding: '0.1rem 0.45rem',
+                        borderRadius: 4,
+                        fontSize: '0.68rem',
+                        fontWeight: 700
+                      }}>
+                        {org.allowMentorInitialApproval ? 'Aprobación inicial: Coord + Mentores' : 'Aprobación inicial: Solo Coord'}
                       </span>
                     </div>
                   </div>
@@ -1175,6 +1213,56 @@ export const AdminManagementModule: React.FC<AdminManagementModuleProps> = ({ cu
       {/* TAB 5: CATÁLOGO DE ROLES DEL SISTEMA Y MATRIZ DE PERMISOS */}
       {activeTab === 'roles' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+          {/* Política de Aprobación Inicial Configurable por Empresa (D2) */}
+          {(currentUser.role === 'COORDINATOR' || currentUser.role === 'CONSULTANT' || currentUser.role === 'TECH_ADMIN') && (
+            <div className="kiz-card" style={{ padding: '1rem 1.25rem', backgroundColor: '#f8fafc' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
+                <div>
+                  <h3 style={{ fontSize: '0.95rem', color: 'var(--kiz-primary)', margin: 0 }}>
+                    Política de Aprobación / Rechazo Inicial de Ideas (`POR_APROBAR`)
+                  </h3>
+                  <p style={{ fontSize: '0.75rem', color: 'var(--kiz-text-muted)', margin: '0.25rem 0 0' }}>
+                    Define por empresa si los Mentores también tienen acceso a aprobar/rechazar propuestas nuevas junto con Coordinación.
+                  </p>
+                </div>
+                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                  {orgsList
+                    .filter((o) => currentUser.role !== 'COORDINATOR' || o.id === currentUser.tenantId)
+                    .map((org) => (
+                      <button
+                        key={org.id}
+                        type="button"
+                        onClick={() => {
+                          clearAlerts();
+                          const res = StorageService.updateOrganizationApprovalPolicy(
+                            currentUser,
+                            org.id,
+                            !org.allowMentorInitialApproval
+                          );
+                          if (res.success && res.organization) {
+                            setSuccessMsg(
+                              `Política de ${org.commercialName}: ${
+                                res.organization.allowMentorInitialApproval
+                                  ? 'Coordinación + Mentores pueden aprobar/rechazar ideas iniciales.'
+                                  : 'Solo Coordinación y Consultoría aprueban/rechazan ideas iniciales.'
+                              }`
+                            );
+                            loadData();
+                          } else {
+                            setErrorMsg(res.error || 'No se pudo actualizar la política.');
+                          }
+                        }}
+                        className={`kiz-btn kiz-btn-sm ${org.allowMentorInitialApproval ? 'kiz-btn-success' : 'kiz-btn-secondary'}`}
+                        style={{ fontSize: '0.74rem' }}
+                      >
+                        {org.commercialName}: {org.allowMentorInitialApproval ? 'Coord + Mentores (Activo)' : 'Solo Coordinador'}
+                      </button>
+                    ))}
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Header del Catálogo */}
           <div className="kiz-card" style={{ padding: '1rem 1.25rem' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>

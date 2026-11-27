@@ -5,8 +5,10 @@ import {
   AuditLog,
   StateTransition,
   Evidence,
+  EvidenceMediaType,
   Gemba5SChecklist,
-  StandardizationSop
+  MethodologicalStep,
+  Task
 } from '../types/index.ts';
 import {
   INITIAL_INITIATIVES,
@@ -147,8 +149,216 @@ export class StorageService {
     return { data: found };
   }
 
+  public static isMentorInitialApprovalEnabled(tenantId: string): boolean {
+    const orgs = this.getOrganizations();
+    const org = orgs.find((o: any) => o.id === tenantId);
+    return Boolean(org?.allowMentorInitialApproval);
+  }
+
+  public static isInitialApprovalAllowedForUser(user: User, tenantId: string): boolean {
+    if (user.role === 'CONSULTANT') return true;
+    if (user.role === 'COORDINATOR' && user.tenantId === tenantId) return true;
+    if (
+      user.role === 'MENTOR' &&
+      user.tenantId === tenantId &&
+      this.isMentorInitialApprovalEnabled(tenantId)
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  public static getTasksMissingEvidence(initiative: Initiative): Task[] {
+    return (initiative.tasks || []).filter(
+      (task) =>
+        !(initiative.evidences || []).some(
+          (ev) => ev.status === 'ACTIVA' && ev.taskId === task.id
+        )
+    );
+  }
+
+  public static addTaskToInitiative(
+    initiativeId: string,
+    user: User,
+    data: { title: string; step: MethodologicalStep; week: number }
+  ): { success: boolean; initiative?: Initiative; error?: string } {
+    const check = this.getInitiativeByIdSecure(initiativeId, user);
+    if (!check.data) {
+      return { success: false, error: check.error || 'No autorizado.' };
+    }
+    const init = { ...check.data };
+    const editableStates: BusinessState[] = [
+      'BORRADOR',
+      'PENDIENTE_PLAN_IMPLEMENTACION',
+      'DEVUELTA_PARA_AJUSTES',
+      'EN_IMPLEMENTACION'
+    ];
+    if (!editableStates.includes(init.state)) {
+      return {
+        success: false,
+        error: `No se pueden agregar acciones al plan en estado ${init.state}.`
+      };
+    }
+    if (!data.title || !data.title.trim()) {
+      return { success: false, error: 'El título de la acción es obligatorio.' };
+    }
+    if (!Number.isFinite(data.week) || data.week < 1 || data.week > 8) {
+      return {
+        success: false,
+        error:
+          'MaxImplementationWindowExceededException: Cada acción del plan debe ubicarse dentro de la ventana de 8 semanas (semana 1 a 8).'
+      };
+    }
+
+    const newTask: Task = {
+      id: `tsk-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      title: data.title.trim(),
+      step: data.step,
+      week: data.week,
+      completed: false
+    };
+    const tasks = [...init.tasks, newTask];
+    const completedCount = tasks.filter((t) => t.completed).length;
+    init.tasks = tasks;
+    init.progressPercent = tasks.length > 0 ? Math.round((completedCount / tasks.length) * 100) : init.progressPercent;
+    init.updatedAt = new Date().toISOString();
+
+    const all = this.getInitiativesRaw();
+    this.saveInitiativesRaw(all.map((it) => (it.id === init.id ? init : it)));
+    return { success: true, initiative: init };
+  }
+
+  public static updateTaskInInitiative(
+    initiativeId: string,
+    user: User,
+    taskId: string,
+    updates: { title?: string; step?: MethodologicalStep; week?: number }
+  ): { success: boolean; initiative?: Initiative; error?: string } {
+    const check = this.getInitiativeByIdSecure(initiativeId, user);
+    if (!check.data) {
+      return { success: false, error: check.error || 'No autorizado.' };
+    }
+    const init = { ...check.data };
+    if (updates.week !== undefined && (updates.week < 1 || updates.week > 8)) {
+      return {
+        success: false,
+        error:
+          'MaxImplementationWindowExceededException: La semana debe estar entre 1 y 8 (máximo 56 días).'
+      };
+    }
+    if (updates.title !== undefined && !updates.title.trim()) {
+      return { success: false, error: 'El título de la acción no puede estar vacío.' };
+    }
+
+    const found = init.tasks.some((t) => t.id === taskId);
+    if (!found) {
+      return { success: false, error: 'Acción del plan no encontrada.' };
+    }
+
+    init.tasks = init.tasks.map((t) =>
+      t.id === taskId
+        ? {
+            ...t,
+            title: updates.title !== undefined ? updates.title.trim() : t.title,
+            step: updates.step !== undefined ? updates.step : t.step,
+            week: updates.week !== undefined ? updates.week : t.week
+          }
+        : t
+    );
+    init.updatedAt = new Date().toISOString();
+
+    const all = this.getInitiativesRaw();
+    this.saveInitiativesRaw(all.map((it) => (it.id === init.id ? init : it)));
+    return { success: true, initiative: init };
+  }
+
+  public static deleteTaskFromInitiative(
+    initiativeId: string,
+    user: User,
+    taskId: string
+  ): { success: boolean; initiative?: Initiative; error?: string } {
+    const check = this.getInitiativeByIdSecure(initiativeId, user);
+    if (!check.data) {
+      return { success: false, error: check.error || 'No autorizado.' };
+    }
+    const init = { ...check.data };
+    if (init.tasks.length <= 1) {
+      return {
+        success: false,
+        error: 'El plan de trabajo debe conservar al menos una acción metodológica.'
+      };
+    }
+    init.tasks = init.tasks.filter((t) => t.id !== taskId);
+    const completedCount = init.tasks.filter((t) => t.completed).length;
+    init.progressPercent = Math.round((completedCount / init.tasks.length) * 100);
+    init.updatedAt = new Date().toISOString();
+
+    const all = this.getInitiativesRaw();
+    this.saveInitiativesRaw(all.map((it) => (it.id === init.id ? init : it)));
+    return { success: true, initiative: init };
+  }
+
+  public static addEvidenceToInitiative(
+    initiativeId: string,
+    user: User,
+    data: {
+      title: string;
+      type: 'FOTO_ANTES' | 'FOTO_DESPUES' | 'MEDICION_GEMBA' | 'GRAFICA_CONTROL';
+      urlOrDescription?: string;
+      taskId?: string;
+      mediaType?: EvidenceMediaType;
+      fileName?: string;
+      mimeType?: string;
+      fileSize?: number;
+      mediaId?: string;
+      previewUrl?: string;
+    }
+  ): { success: boolean; initiative?: Initiative; evidence?: Evidence; error?: string } {
+    const check = this.getInitiativeByIdSecure(initiativeId, user);
+    if (!check.data) {
+      return { success: false, error: check.error || 'No autorizado.' };
+    }
+    if (!data.title || !data.title.trim()) {
+      return { success: false, error: 'El título de la evidencia es obligatorio.' };
+    }
+    const init = { ...check.data };
+    if (init.tasks.length > 0 && !data.taskId) {
+      return {
+        success: false,
+        error: 'Debes vincular la evidencia a una acción del plan de trabajo.'
+      };
+    }
+
+    const newEv: Evidence = {
+      id: `ev-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      title: data.title.trim(),
+      type: data.type,
+      version: init.state === 'DEVUELTA_PARA_AJUSTES' ? 'v2.0' : 'v1.0',
+      status: 'ACTIVA',
+      urlOrDescription:
+        data.urlOrDescription?.trim() ||
+        (data.fileName ? `Archivo adjunto: ${data.fileName}` : 'Evidencia registrada en línea.'),
+      uploadedBy: user.name,
+      uploadedAt: new Date().toISOString(),
+      taskId: data.taskId,
+      mediaType: data.mediaType || 'TEXT',
+      fileName: data.fileName,
+      mimeType: data.mimeType,
+      fileSize: data.fileSize,
+      mediaId: data.mediaId,
+      previewUrl: data.previewUrl
+    };
+
+    init.evidences = [...init.evidences, newEv];
+    init.updatedAt = new Date().toISOString();
+
+    const all = this.getInitiativesRaw();
+    this.saveInitiativesRaw(all.map((it) => (it.id === init.id ? init : it)));
+    return { success: true, initiative: init, evidence: newEv };
+  }
+
   /**
-   * Ejecuta transiciones de estado en la máquina de 12 estados de Kizukai.
+   * Ejecuta transiciones de estado en la máquina de 12 estados de Kizukai con validación RBAC estricta.
    */
   public static transitionInitiative(
     initiativeId: string,
@@ -156,11 +366,13 @@ export class StorageService {
     payload: {
       user: User;
       justification?: string;
+      evaluationComment?: string;
       mentorId?: string;
       mentorName?: string;
       evidenceTitle?: string;
       evidenceType?: 'FOTO_ANTES' | 'FOTO_DESPUES' | 'MEDICION_GEMBA' | 'GRAFICA_CONTROL';
       evidenceUrlOrText?: string;
+      taskId?: string;
       checklist5s?: Gemba5SChecklist;
       sopCode?: string;
       sopTitle?: string;
@@ -172,13 +384,29 @@ export class StorageService {
       return { success: false, error: check.error || 'No autorizado.' };
     }
 
+    const actor = payload.user;
     const initiative = { ...check.data };
     const fromState = initiative.state;
     let toState: BusinessState = fromState;
     const nowIso = new Date().toISOString();
+    let transitionJustification = payload.justification;
+
+    const isAssignedMentorOrAdmin = (): boolean => {
+      if (actor.role === 'COORDINATOR' || actor.role === 'CONSULTANT') return true;
+      if (actor.role === 'MENTOR') {
+        if (initiative.mentorId && initiative.mentorId !== actor.id) {
+          return false;
+        }
+        return true;
+      }
+      return false;
+    };
 
     switch (action) {
       case 'ENVIAR_A_REVISION':
+        if (actor.role !== 'PARTICIPANT' && actor.role !== 'COORDINATOR' && actor.role !== 'CONSULTANT') {
+          return { success: false, error: '403 Forbidden: Rol no autorizado para enviar a revisión.' };
+        }
         if (fromState !== 'BORRADOR') {
           return { success: false, error: `Transición no permitida desde ${fromState}` };
         }
@@ -188,6 +416,13 @@ export class StorageService {
         break;
 
       case 'APROBAR_FILTRO_TECNICO':
+        if (!this.isInitialApprovalAllowedForUser(actor, initiative.tenantId)) {
+          return {
+            success: false,
+            error:
+              '403 Forbidden: Tu rol no tiene permisos para aprobar iniciativas en filtro técnico inicial.'
+          };
+        }
         if (fromState !== 'POR_APROBAR') {
           return { success: false, error: `Transición no permitida desde ${fromState}` };
         }
@@ -196,14 +431,47 @@ export class StorageService {
         initiative.progressPercent = 25;
         break;
 
-      case 'RECHAZAR_IDEA':
+      case 'RECHAZAR_IDEA': {
+        if (!this.isInitialApprovalAllowedForUser(actor, initiative.tenantId)) {
+          return {
+            success: false,
+            error:
+              '403 Forbidden: Tu rol no tiene permisos para rechazar iniciativas en filtro técnico inicial.'
+          };
+        }
         if (fromState !== 'POR_APROBAR') {
           return { success: false, error: `Transición no permitida desde ${fromState}` };
         }
+        const rejectReason = (payload.justification || '').trim();
+        if (rejectReason.length < 20) {
+          return {
+            success: false,
+            error:
+              'Retroalimentación obligatoria: Al rechazar una idea debes ingresar al menos 20 caracteres explicando el motivo al participante.'
+          };
+        }
         toState = 'RECHAZADA';
+        transitionJustification = rejectReason;
+        initiative.feedbackList = [
+          ...initiative.feedbackList,
+          {
+            id: `fb-${Date.now()}`,
+            mentorName: actor.name,
+            comment: rejectReason,
+            createdAt: nowIso,
+            type: 'RECHAZO'
+          }
+        ];
         break;
+      }
 
-      case 'ASIGNAR_MENTOR':
+      case 'ASIGNAR_MENTOR': {
+        if (actor.role !== 'COORDINATOR' && actor.role !== 'CONSULTANT') {
+          return {
+            success: false,
+            error: '403 Forbidden: Solo Coordinación o Consultoría pueden asignar mentor.'
+          };
+        }
         if (fromState !== 'PENDIENTE_ASIGNACION_MENTOR') {
           return { success: false, error: `Transición no permitida desde ${fromState}` };
         }
@@ -216,12 +484,19 @@ export class StorageService {
         initiative.currentStep = 3;
         initiative.progressPercent = 35;
         break;
+      }
 
       case 'VALIDAR_PLAN':
+        if (!isAssignedMentorOrAdmin()) {
+          return {
+            success: false,
+            error:
+              '403 Forbidden: Solo el Mentor asignado (o Coordinación) puede validar este plan de trabajo.'
+          };
+        }
         if (fromState !== 'PENDIENTE_PLAN_IMPLEMENTACION') {
           return { success: false, error: `Transición no permitida desde ${fromState}` };
         }
-        // Validación de regla de ventana máxima de 8 semanas (56 días)
         if (payload.weeksCount && payload.weeksCount > 8) {
           return {
             success: false,
@@ -234,11 +509,59 @@ export class StorageService {
         initiative.progressPercent = 45;
         break;
 
-      case 'NOTIFICAR_TERMINO_OBRA':
+      case 'SOLICITAR_AJUSTE_PLAN': {
+        if (!isAssignedMentorOrAdmin()) {
+          return {
+            success: false,
+            error:
+              '403 Forbidden: Solo el Mentor asignado (o Coordinación) puede solicitar ajustes al plan.'
+          };
+        }
+        if (fromState !== 'PENDIENTE_PLAN_IMPLEMENTACION') {
+          return { success: false, error: `Transición no permitida desde ${fromState}` };
+        }
+        const planNote = (payload.justification || '').trim();
+        if (planNote.length < 20) {
+          return {
+            success: false,
+            error:
+              'DevolucionJustificationTooShortException: La solicitud de ajuste del plan exige una explicación mínima de 20 caracteres.'
+          };
+        }
+        toState = 'DEVUELTA_PARA_AJUSTES';
+        initiative.returnTargetStateId = 'PENDIENTE_PLAN_IMPLEMENTACION';
+        transitionJustification = planNote;
+        initiative.feedbackList = [
+          ...initiative.feedbackList,
+          {
+            id: `fb-${Date.now()}`,
+            mentorName: actor.name,
+            comment: planNote,
+            createdAt: nowIso,
+            type: 'DEVOLUCION'
+          }
+        ];
+        break;
+      }
+
+      case 'NOTIFICAR_TERMINO_OBRA': {
+        if (actor.role !== 'PARTICIPANT' && actor.role !== 'COORDINATOR' && actor.role !== 'CONSULTANT') {
+          return {
+            success: false,
+            error: '403 Forbidden: Rol no autorizado para notificar término de implementación.'
+          };
+        }
         if (fromState !== 'EN_IMPLEMENTACION') {
           return { success: false, error: `Transición no permitida desde ${fromState}` };
         }
-        // Se marcan todas las tareas como completadas
+        const missingTasks = this.getTasksMissingEvidence(initiative);
+        if (missingTasks.length > 0) {
+          const names = missingTasks.map((t) => `"${t.title}"`).join(', ');
+          return {
+            success: false,
+            error: `Evidencia obligatoria faltante: Cada acción del plan de trabajo requiere al menos una evidencia activa vinculada. Faltan evidencias en: ${names}`
+          };
+        }
         initiative.tasks = initiative.tasks.map((t) => ({
           ...t,
           completed: true,
@@ -248,18 +571,40 @@ export class StorageService {
         initiative.currentStep = 5;
         initiative.progressPercent = 85;
         break;
+      }
 
-      case 'ENVIAR_A_EVALUACION':
+      case 'ENVIAR_A_EVALUACION': {
+        if (actor.role !== 'PARTICIPANT' && !isAssignedMentorOrAdmin()) {
+          return {
+            success: false,
+            error: '403 Forbidden: No autorizado para enviar esta iniciativa a evaluación.'
+          };
+        }
         if (fromState !== 'PENDIENTE_RESULTADOS') {
           return { success: false, error: `Transición no permitida desde ${fromState}` };
+        }
+        const missingTasksEval = this.getTasksMissingEvidence(initiative);
+        if (initiative.tasks.length > 0 && missingTasksEval.length > 0) {
+          const names = missingTasksEval.map((t) => `"${t.title}"`).join(', ');
+          return {
+            success: false,
+            error: `Evidencia obligatoria faltante: Completa la evidencia de todas las acciones del plan antes de enviar a evaluación (${names}).`
+          };
         }
         toState = 'POR_EVALUAR';
         initiative.currentStep = 5;
         initiative.progressPercent = 90;
         break;
+      }
 
-      case 'DEVOLVER_EVIDENCIA':
-        // Regla Crítica de Devolución: Exige justificación >= 20 caracteres
+      case 'DEVOLVER_EVIDENCIA': {
+        if (!isAssignedMentorOrAdmin()) {
+          return {
+            success: false,
+            error:
+              '403 Forbidden: Solo el Mentor asignado (o Coordinación) puede devolver evidencias o planes.'
+          };
+        }
         if (!payload.justification || payload.justification.trim().length < 20) {
           return {
             success: false,
@@ -268,73 +613,148 @@ export class StorageService {
           };
         }
         toState = 'DEVUELTA_PARA_AJUSTES';
-        initiative.returnTargetStateId = 'PENDIENTE_RESULTADOS';
+        // Preserva el flujo real: si viene de validación de plan, debe volver a PENDIENTE_PLAN_IMPLEMENTACION
+        initiative.returnTargetStateId =
+          fromState === 'PENDIENTE_PLAN_IMPLEMENTACION'
+            ? 'PENDIENTE_PLAN_IMPLEMENTACION'
+            : 'PENDIENTE_RESULTADOS';
 
-        // Congela las evidencias previas como Versión 1.0 (Devuelta)
-        initiative.evidences = initiative.evidences.map((ev) => ({
-          ...ev,
-          version: 'v1.0',
-          status: 'CONGELADA_DEVUELTA'
-        }));
+        if (initiative.returnTargetStateId === 'PENDIENTE_RESULTADOS') {
+          initiative.evidences = initiative.evidences.map((ev) => ({
+            ...ev,
+            version: 'v1.0',
+            status: 'CONGELADA_DEVUELTA'
+          }));
+        }
 
-        // Añade feedback al hilo
-        initiative.feedbackList.push({
-          id: `fb-${Date.now()}`,
-          mentorName: payload.user.name,
-          comment: payload.justification,
-          createdAt: nowIso,
-          type: 'DEVOLUCION'
-        });
+        initiative.feedbackList = [
+          ...initiative.feedbackList,
+          {
+            id: `fb-${Date.now()}`,
+            mentorName: actor.name,
+            comment: payload.justification.trim(),
+            createdAt: nowIso,
+            type: 'DEVOLUCION'
+          }
+        ];
+        transitionJustification = payload.justification.trim();
         break;
+      }
 
-      case 'REMITIR_CORRECCION':
+      case 'REMITIR_CORRECCION': {
+        if (actor.role !== 'PARTICIPANT' && actor.role !== 'COORDINATOR' && actor.role !== 'CONSULTANT') {
+          return {
+            success: false,
+            error: '403 Forbidden: Rol no autorizado para remitir correcciones.'
+          };
+        }
         if (fromState !== 'DEVUELTA_PARA_AJUSTES') {
           return { success: false, error: `Transición no permitida desde ${fromState}` };
         }
-        // Crea nueva evidencia Versión 2.0 activa
-        const newEvidence: Evidence = {
-          id: `ev-v2-${Date.now()}`,
-          title: payload.evidenceTitle || 'Evidencia Corregida v2.0 - Mediciones y Fotos de Gemba',
-          type: payload.evidenceType || 'MEDICION_GEMBA',
-          version: 'v2.0',
-          status: 'ACTIVA',
-          urlOrDescription:
-            payload.evidenceUrlOrText ||
-            'Corrida estable en Gemba con mediciones de 5 días y reducción de defectos comprobada.',
-          uploadedBy: payload.user.name,
-          uploadedAt: nowIso
-        };
-        initiative.evidences.push(newEvidence);
+        const targetAfterFix: BusinessState =
+          initiative.returnTargetStateId || 'PENDIENTE_RESULTADOS';
 
-        // Restaura el estado previo exacto (por defecto PENDIENTE_RESULTADOS)
-        toState = initiative.returnTargetStateId || 'PENDIENTE_RESULTADOS';
+        if (targetAfterFix === 'PENDIENTE_PLAN_IMPLEMENTACION') {
+          const fixNote =
+            (payload.justification || payload.evidenceTitle || '').trim() ||
+            'Plan de trabajo actualizado según observaciones del mentor.';
+          transitionJustification = fixNote;
+          initiative.currentStep = 3;
+          initiative.progressPercent = 35;
+          initiative.feedbackList = [
+            ...initiative.feedbackList,
+            {
+              id: `fb-${Date.now()}`,
+              mentorName: `${actor.name} (Participante)`,
+              comment: `Corrección de plan remitida: ${fixNote}`,
+              createdAt: nowIso,
+              type: 'OBSERVACION'
+            }
+          ];
+        } else {
+          const hasNewActiveV2 = initiative.evidences.some(
+            (ev) => ev.status === 'ACTIVA' && ev.version === 'v2.0'
+          );
+          if (!hasNewActiveV2 || payload.evidenceTitle) {
+            const newEvidence: Evidence = {
+              id: `ev-v2-${Date.now()}`,
+              title:
+                payload.evidenceTitle ||
+                'Evidencia Corregida v2.0 - Mediciones y Fotos de Gemba',
+              type: payload.evidenceType || 'MEDICION_GEMBA',
+              version: 'v2.0',
+              status: 'ACTIVA',
+              urlOrDescription:
+                payload.evidenceUrlOrText ||
+                'Corrida estable en Gemba con mediciones actualizadas.',
+              uploadedBy: actor.name,
+              uploadedAt: nowIso,
+              taskId: payload.taskId || initiative.tasks[0]?.id,
+              mediaType: 'TEXT'
+            };
+            initiative.evidences = [...initiative.evidences, newEvidence];
+          }
+        }
+
+        toState = targetAfterFix;
         initiative.returnTargetStateId = undefined;
         break;
+      }
 
-      case 'APROBAR_EVALUACION_K3':
-        if (fromState !== 'POR_EVALUAR') {
-          return { success: false, error: `Transición no permitida desde ${fromState}` };
-        }
-        if (!payload.checklist5s || !payload.checklist5s.digitalSignature) {
+      case 'APROBAR_EVALUACION_K3': {
+        if (!isAssignedMentorOrAdmin()) {
           return {
             success: false,
             error:
-              'GembaAuditChecklistSignatureRequiredException: Se requiere la firma digital del auditor de Gemba y la validación de Finanzas para aprobar la evaluación K3.'
+              '403 Forbidden: Solo el Mentor asignado (o Coordinación) puede evaluar los resultados K3.'
           };
         }
-        initiative.checklist5s = payload.checklist5s;
+        if (fromState !== 'POR_EVALUAR') {
+          return { success: false, error: `Transición no permitida desde ${fromState}` };
+        }
+        const evalComment = (payload.evaluationComment || payload.justification || '').trim();
+        if (evalComment.length < 20) {
+          return {
+            success: false,
+            error:
+              'EvaluacionInputRequiredException: Para aprobar la evaluación K3 debes ingresar tu dictamen o comentario de evaluación (mínimo 20 caracteres).'
+          };
+        }
+        if (payload.checklist5s) {
+          initiative.checklist5s = payload.checklist5s;
+        }
+        initiative.feedbackList = [
+          ...initiative.feedbackList,
+          {
+            id: `fb-${Date.now()}`,
+            mentorName: actor.name,
+            comment: evalComment,
+            createdAt: nowIso,
+            type: 'EVALUACION_K3'
+          }
+        ];
+        transitionJustification = evalComment;
         toState = 'POR_DOCUMENTAR';
         initiative.currentStep = 6;
         initiative.progressPercent = 95;
         break;
+      }
 
-      case 'PUBLICAR_ESTANDAR_POE':
+      case 'PUBLICAR_ESTANDAR_POE': {
+        if (actor.role !== 'COORDINATOR' && actor.role !== 'CONSULTANT') {
+          return {
+            success: false,
+            error:
+              '403 Forbidden: Solo el Coordinador de Empresa (o Consultor) puede documentar y publicar el estándar POE final.'
+          };
+        }
         if (fromState !== 'POR_DOCUMENTAR') {
           return { success: false, error: `Transición no permitida desde ${fromState}` };
         }
-        const sopCode = payload.sopCode || `POE-2026-${initiative.folio.split('-')[2]}`;
-        const sopTitle =
-          payload.sopTitle || `POE Estandarización Kaizen: ${initiative.title}`;
+        const sopCode = (payload.sopCode || `POE-2026-${initiative.folio.split('-')[2] || '001'}`).trim();
+        const sopTitle = (
+          payload.sopTitle || `POE Estandarización Kaizen: ${initiative.title}`
+        ).trim();
 
         initiative.sop = {
           id: `sop-${Date.now()}`,
@@ -347,8 +767,15 @@ export class StorageService {
         initiative.currentStep = 6;
         initiative.progressPercent = 100;
         break;
+      }
 
       case 'CANCELAR_INICIATIVA':
+        if (actor.role !== 'COORDINATOR' && actor.role !== 'CONSULTANT') {
+          return {
+            success: false,
+            error: '403 Forbidden: Solo Coordinación o Consultoría pueden cancelar iniciativas.'
+          };
+        }
         toState = 'CANCELADA';
         break;
 
@@ -359,38 +786,35 @@ export class StorageService {
     initiative.state = toState;
     initiative.updatedAt = nowIso;
 
-    // Registra la transición en la historia inmutable de la iniciativa
     const transitionRecord: StateTransition = {
       id: `tr-${Date.now()}`,
       fromState,
       toState,
       action,
-      performedBy: payload.user.name,
-      performedRole: payload.user.role,
+      performedBy: actor.name,
+      performedRole: actor.role,
       timestamp: nowIso,
-      justification: payload.justification,
+      justification: transitionJustification,
       returnTargetStateId: initiative.returnTargetStateId
     };
-    initiative.transitionHistory.push(transitionRecord);
+    initiative.transitionHistory = [...initiative.transitionHistory, transitionRecord];
 
-    // Actualiza en almacenamiento
     const all = this.getInitiativesRaw();
     const updatedList = all.map((it) => (it.id === initiative.id ? initiative : it));
     this.saveInitiativesRaw(updatedList);
 
-    // Registra auditoría global
     this.logAudit({
       entity: 'initiatives',
       entityId: initiative.id,
       action: `STATE_TRANSITION_${action}`,
-      performedBy: payload.user.email,
+      performedBy: actor.email,
       tenantId: initiative.tenantId,
       payloadSnapshot: {
         fromState,
         toState,
         action,
         initiativeFolio: initiative.folio,
-        justification: payload.justification
+        justification: transitionJustification
       }
     });
 
@@ -628,6 +1052,7 @@ export class StorageService {
           industrySector: 'Automotriz y Eléctrico',
           consultantId: 'usr-004-kasuga',
           consultantName: 'Carlos Kasuga',
+          allowMentorInitialApproval: false,
           isActive: true,
           createdAt: '2026-01-10T08:00:00Z'
         },
@@ -639,6 +1064,7 @@ export class StorageService {
           industrySector: 'Alimentos y Bebidas',
           consultantId: 'usr-004-kasuga',
           consultantName: 'Carlos Kasuga',
+          allowMentorInitialApproval: false,
           isActive: true,
           createdAt: '2026-02-01T09:30:00Z'
         }
@@ -651,7 +1077,8 @@ export class StorageService {
       return parsed.map((o: any) => ({
         ...o,
         consultantId: o.consultantId || 'usr-004-kasuga',
-        consultantName: o.consultantName || 'Carlos Kasuga'
+        consultantName: o.consultantName || 'Carlos Kasuga',
+        allowMentorInitialApproval: Boolean(o.allowMentorInitialApproval)
       }));
     } catch {
       return [];
@@ -667,6 +1094,7 @@ export class StorageService {
       industrySector: string;
       consultantId?: string;
       consultantName?: string;
+      allowMentorInitialApproval?: boolean;
     }
   ): { success: boolean; organization?: any; error?: string } {
     if (actor.role !== 'TECH_ADMIN') {
@@ -690,6 +1118,7 @@ export class StorageService {
       industrySector: data.industrySector || 'Industrial',
       consultantId: data.consultantId || '',
       consultantName: data.consultantName || '',
+      allowMentorInitialApproval: Boolean(data.allowMentorInitialApproval),
       isActive: true,
       createdAt: new Date().toISOString()
     };
@@ -720,6 +1149,7 @@ export class StorageService {
       consultantId?: string;
       consultantName?: string;
       isActive?: boolean;
+      allowMentorInitialApproval?: boolean;
     }
   ): { success: boolean; organization?: any; error?: string } {
     if (actor.role !== 'TECH_ADMIN') {
@@ -744,6 +1174,10 @@ export class StorageService {
       industrySector: data.industrySector !== undefined ? data.industrySector : existing.industrySector,
       consultantId: data.consultantId !== undefined ? data.consultantId : existing.consultantId,
       consultantName: data.consultantName !== undefined ? data.consultantName : existing.consultantName,
+      allowMentorInitialApproval:
+        data.allowMentorInitialApproval !== undefined
+          ? Boolean(data.allowMentorInitialApproval)
+          : Boolean(existing.allowMentorInitialApproval),
       isActive: data.isActive !== undefined ? data.isActive : existing.isActive,
       updatedAt: new Date().toISOString()
     };
@@ -758,6 +1192,49 @@ export class StorageService {
       performedBy: actor.email,
       tenantId: id,
       payloadSnapshot: updated
+    });
+
+    return { success: true, organization: updated };
+  }
+
+  public static updateOrganizationApprovalPolicy(
+    actor: User,
+    orgId: string,
+    allowMentorInitialApproval: boolean
+  ): { success: boolean; organization?: any; error?: string } {
+    const canConfigure =
+      actor.role === 'TECH_ADMIN' ||
+      actor.role === 'CONSULTANT' ||
+      (actor.role === 'COORDINATOR' && actor.tenantId === orgId);
+
+    if (!canConfigure) {
+      return {
+        success: false,
+        error: '403 Forbidden: No autorizado para modificar la política de aprobación inicial.'
+      };
+    }
+
+    const orgs = this.getOrganizations();
+    const idx = orgs.findIndex((o: any) => o.id === orgId);
+    if (idx === -1) {
+      return { success: false, error: `Empresa ${orgId} no encontrada.` };
+    }
+
+    const updated = {
+      ...orgs[idx],
+      allowMentorInitialApproval: Boolean(allowMentorInitialApproval),
+      updatedAt: new Date().toISOString()
+    };
+    orgs[idx] = updated;
+    localStorage.setItem(STORAGE_KEYS.ORGANIZATIONS, JSON.stringify(orgs));
+
+    this.logAudit({
+      entity: 'organizations',
+      entityId: orgId,
+      action: 'ORGANIZATION_APPROVAL_POLICY_UPDATED',
+      performedBy: actor.email,
+      tenantId: orgId,
+      payloadSnapshot: { allowMentorInitialApproval: Boolean(allowMentorInitialApproval) }
     });
 
     return { success: true, organization: updated };

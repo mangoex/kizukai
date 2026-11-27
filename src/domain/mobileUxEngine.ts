@@ -76,7 +76,7 @@ export type MobileQuickActionCode =
   | "ASIGNAR_MENTOR_RAPIDO"
   | "PUBLICAR_POE_RAPIDO"
   | "VALIDAR_PLAN_RAPIDO"
-  | "FIRMAR_5S_Y_APROBAR_K3"
+  | "EVALUAR_Y_APROBAR_K3"
   | "CONSULTAR_DETALLE_EJECUTIVO"
   | "NINGUNA_ACCION_OPERATIVA";
 
@@ -174,6 +174,12 @@ export const COORDINATOR_QUEUES: CoordinatorQueue[] = [
     description: "Iniciativas aprobadas técnicamente que esperan asignación de mentor experto.",
   },
   {
+    id: "pendingDocumentation",
+    label: "Por documentar",
+    icon: "file-check",
+    description: "Iniciativas evaluadas y aprobadas en K3 pendientes de publicar su Procedimiento Operativo Estandarizado (POE).",
+  },
+  {
     id: "stagnantOver7Days",
     label: "Sin avances en más de 7 días",
     icon: "clock-alert",
@@ -269,14 +275,14 @@ export function getMobileRoleProfile(role: MobileUserRole | string): MobileRoleP
     case "MENTOR":
       return {
         role: "MENTOR",
-        modeTitle: "Modo Gemba Walk & 5S",
-        subtitle: "Auditoría en sitio, validación de planes <= 8 semanas y dictamen K3",
-        primaryCtaLabel: "Evaluar Entregable / 5S",
-        quickPills: ["Por Evaluar K3", "Validar Plan 8 Sem", "Próximas a Vencer", "Todas"],
+        modeTitle: "Modo Gemba Walk & Evaluación",
+        subtitle: "Validación de planes <= 8 semanas, seguimiento en planta y dictamen K3",
+        primaryCtaLabel: "Evaluar Entregable / K3",
+        quickPills: ["Entregables por Revisar", "En Seguimiento", "Por Vencer", "Finalizadas"],
         allowQuickCardActions: true,
         bottomNavItems: [
           { id: "INBOX", label: "Por Evaluar" },
-          { id: "WORKSPACE", label: "Auditoría 5S" },
+          { id: "WORKSPACE", label: "Evaluar K3" },
           { id: "REPORTS", label: "Métricas" },
           { id: "PROFILE", label: "Rol" },
         ],
@@ -487,8 +493,8 @@ export function getMobileQuickActionForInitiative(
     }
     if (state === "POR_EVALUAR") {
       return {
-        actionCode: "FIRMAR_5S_Y_APROBAR_K3",
-        label: "Firmar Auditoría 5S y Aprobar K3",
+        actionCode: "EVALUAR_Y_APROBAR_K3",
+        label: "Evaluar Resultados K3",
         requiresConfirmationSheet: true,
         isAvailable: true,
         thumbZonePriority: "PRIMARY",
@@ -524,4 +530,419 @@ export function getMobileQuickActionForInitiative(
     isAvailable: false,
     thumbZonePriority: "SECONDARY",
   };
+}
+
+// ============================================================================
+// MOTOR DE BANDEJAS POR ROL, RBAC DE PRÓXIMA ACCIÓN Y CONFIRMACIONES
+// ============================================================================
+
+export interface RoleQueueSubgroup<T = any> {
+  id: string;
+  label: string;
+  icon: string;
+  items: T[];
+  description: string;
+}
+
+export function getParticipantSubgroups<
+  T extends { state: string; proponentId?: string }
+>(user: { id: string }, initiatives: T[]): RoleQueueSubgroup<T>[] {
+  const mine = initiatives.filter((i) => !i.proponentId || i.proponentId === user.id);
+  const returned = mine.filter((i) => i.state === "DEVUELTA_PARA_AJUSTES");
+  const pendingReview = mine.filter(
+    (i) =>
+      i.state === "POR_APROBAR" ||
+      i.state === "PENDIENTE_ASIGNACION_MENTOR" ||
+      i.state === "PENDIENTE_PLAN_IMPLEMENTACION" ||
+      i.state === "PENDIENTE_RESULTADOS" ||
+      i.state === "POR_EVALUAR" ||
+      i.state === "POR_DOCUMENTAR"
+  );
+  const drafts = mine.filter((i) => i.state === "BORRADOR");
+  const active = mine.filter((i) => i.state === "EN_IMPLEMENTACION");
+  const finalized = mine.filter((i) => i.state === "FINALIZADA");
+  const rejected = mine.filter((i) => i.state === "RECHAZADA");
+
+  const groups: RoleQueueSubgroup<T>[] = [
+    {
+      id: "returned",
+      label: `Observaciones (${returned.length})`,
+      icon: "",
+      items: returned,
+      description: "Iniciativas devueltas por el mentor para ajustar plan o cargar Versión 2.0 de evidencias.",
+    },
+    {
+      id: "pendingReview",
+      label: `Pendientes de Revisión (${pendingReview.length})`,
+      icon: "",
+      items: pendingReview,
+      description: "Propuestas enviadas en revisión técnica, asignación de mentor, validación de plan, evaluación K3 o documentación POE.",
+    },
+    {
+      id: "drafts",
+      label: `Borradores (${drafts.length})`,
+      icon: "",
+      items: drafts,
+      description: "Iniciativas en etapa inicial pendientes de envío a filtro técnico.",
+    },
+    {
+      id: "active",
+      label: `En Implementación (${active.length})`,
+      icon: "",
+      items: active,
+      description: "Iniciativas con plan aprobado ejecutando tareas de campo y cargando evidencias por acción.",
+    },
+    {
+      id: "finalized",
+      label: `Finalizadas (${finalized.length})`,
+      icon: "",
+      items: finalized,
+      description: "Iniciativas exitosas con Procedimiento Operativo Estandarizado (POE) catalogado.",
+    },
+  ];
+
+  if (rejected.length > 0) {
+    groups.push({
+      id: "rejected",
+      label: `Rechazadas (${rejected.length})`,
+      icon: "",
+      items: rejected,
+      description: "Propuestas rechazadas en filtro inicial con retroalimentación registrada.",
+    });
+  }
+
+  return groups;
+}
+
+export function getMentorSubgroups<
+  T extends { state: string; mentorId?: string; createdAt: string; isStagnant?: boolean }
+>(
+  user: { id: string },
+  initiatives: T[],
+  allowMentorInitialApproval = false
+): RoleQueueSubgroup<T>[] {
+  const assignedToMe = initiatives.filter((i) => i.mentorId === user.id);
+
+  const toReview = assignedToMe.filter(
+    (i) =>
+      i.state === "PENDIENTE_PLAN_IMPLEMENTACION" ||
+      i.state === "PENDIENTE_RESULTADOS" ||
+      i.state === "POR_EVALUAR"
+  );
+  const forApproval = initiatives.filter((i) => i.state === "POR_APROBAR");
+  const tracking = assignedToMe.filter(
+    (i) =>
+      i.state === "EN_IMPLEMENTACION" ||
+      i.state === "DEVUELTA_PARA_AJUSTES" ||
+      i.state === "POR_DOCUMENTAR"
+  );
+  const expiringSoon = assignedToMe.filter((i) => {
+    const created = new Date(i.createdAt).getTime();
+    const days = Math.floor((Date.now() - created) / (1000 * 3600 * 24));
+    return (
+      days >= 40 &&
+      i.state !== "FINALIZADA" &&
+      i.state !== "RECHAZADA" &&
+      i.state !== "CANCELADA"
+    );
+  });
+  const stagnant = assignedToMe.filter(
+    (i) => Boolean(i.isStagnant) && i.state !== "FINALIZADA" && i.state !== "RECHAZADA"
+  );
+  const finalized = assignedToMe.filter((i) => i.state === "FINALIZADA");
+
+  const groups: RoleQueueSubgroup<T>[] = [
+    {
+      id: "toReview",
+      label: `Entregables por Revisar (${toReview.length})`,
+      icon: "",
+      items: toReview,
+      description: "Planes de trabajo, resultados y evidencias asignadas a ti pendientes de validación o evaluación K3.",
+    },
+  ];
+
+  if (allowMentorInitialApproval) {
+    groups.push({
+      id: "forApproval",
+      label: `Por Aprobar (${forApproval.length})`,
+      icon: "",
+      items: forApproval,
+      description: "Propuestas iniciales de la organización pendientes de aprobación o rechazo técnico.",
+    });
+  }
+
+  groups.push(
+    {
+      id: "tracking",
+      label: `En Seguimiento (${tracking.length})`,
+      icon: "",
+      items: tracking,
+      description: "Iniciativas bajo tu mentoría en ejecución de campo, esperando corrección del participante o en documentación POE.",
+    },
+    {
+      id: "expiring",
+      label: `Por Vencer (${expiringSoon.length})`,
+      icon: "",
+      items: expiringSoon,
+      description: "Iniciativas en semanas 6-8 que requieren aceleración para evitar vencimiento.",
+    },
+    {
+      id: "stagnant",
+      label: `Rezagadas (+7 días) (${stagnant.length})`,
+      icon: "",
+      items: stagnant,
+      description: "Proyectos a tu cargo que superan el umbral de 7 días sin avances registrados.",
+    },
+    {
+      id: "finalized",
+      label: `Finalizadas (${finalized.length})`,
+      icon: "",
+      items: finalized,
+      description: "Iniciativas exitosas bajo tu mentoría concluidas con estándar POE publicado.",
+    }
+  );
+
+  return groups;
+}
+
+export function getCoordinatorSubgroups<
+  T extends { state: string; isStagnant?: boolean }
+>(initiatives: T[]): RoleQueueSubgroup<T>[] {
+  const forApproval = initiatives.filter((i) => i.state === "POR_APROBAR");
+  const needMentor = initiatives.filter((i) => i.state === "PENDIENTE_ASIGNACION_MENTOR");
+  const forDocumentation = initiatives.filter((i) => i.state === "POR_DOCUMENTAR");
+  const stagnant = initiatives.filter((i) => Boolean(i.isStagnant));
+  const cohortGoal = initiatives.filter(
+    (i) => i.state !== "RECHAZADA" && i.state !== "CANCELADA"
+  );
+
+  const counts: Record<string, number> = {
+    pendingTechnicalReview: forApproval.length,
+    pendingMentorAssignment: needMentor.length,
+    pendingDocumentation: forDocumentation.length,
+    stagnantOver7Days: stagnant.length,
+    group2026: cohortGoal.length,
+  };
+
+  const itemsMap: Record<string, T[]> = {
+    pendingTechnicalReview: forApproval,
+    pendingMentorAssignment: needMentor,
+    pendingDocumentation: forDocumentation,
+    stagnantOver7Days: stagnant,
+    group2026: cohortGoal,
+  };
+
+  return COORDINATOR_QUEUES.map((q) => ({
+    id: q.id,
+    label: `${q.label} (${counts[q.id] ?? 0})`,
+    icon: "",
+    items: itemsMap[q.id] || [],
+    description: q.description,
+  }));
+}
+
+export interface NextActionDescriptor {
+  canExecute: boolean;
+  responsibleRoleLabel: string;
+  readOnlyNotice: string;
+}
+
+export function getNextActionDescriptor(
+  user: { id: string; role: string },
+  state: string,
+  options?: { allowMentorInitialApproval?: boolean; mentorId?: string }
+): NextActionDescriptor {
+  const role = user.role;
+  const allowMentorInit = Boolean(options?.allowMentorInitialApproval);
+  const isAssignedMentor = !options?.mentorId || options.mentorId === user.id;
+
+  switch (state) {
+    case "BORRADOR":
+      return {
+        canExecute: role === "PARTICIPANT",
+        responsibleRoleLabel: "Participante (Proponente)",
+        readOnlyNotice: "En espera de que el Participante envíe la iniciativa a revisión técnica.",
+      };
+    case "POR_APROBAR": {
+      const allowed =
+        role === "COORDINATOR" ||
+        role === "CONSULTANT" ||
+        (role === "MENTOR" && allowMentorInit);
+      return {
+        canExecute: allowed,
+        responsibleRoleLabel: allowMentorInit
+          ? "Coordinador de Empresa / Mentor"
+          : "Coordinador de Empresa / Consultor",
+        readOnlyNotice: allowMentorInit
+          ? "Tu propuesta está en evaluación inicial por Coordinación o Mentoría."
+          : "Tu propuesta está pendiente de aprobación o rechazo por el Coordinador de Empresa.",
+      };
+    }
+    case "PENDIENTE_ASIGNACION_MENTOR":
+      return {
+        canExecute: role === "COORDINATOR" || role === "CONSULTANT",
+        responsibleRoleLabel: "Coordinador de Empresa",
+        readOnlyNotice: "Iniciativa aprobada. En espera de que el Coordinador asigne un Mentor.",
+      };
+    case "PENDIENTE_PLAN_IMPLEMENTACION":
+      return {
+        canExecute: (role === "MENTOR" && isAssignedMentor) || role === "COORDINATOR" || role === "CONSULTANT",
+        responsibleRoleLabel: "Mentor Asignado",
+        readOnlyNotice: "El Mentor asignado revisará y validará tu plan de trabajo (máx. 8 semanas).",
+      };
+    case "EN_IMPLEMENTACION":
+      return {
+        canExecute: role === "PARTICIPANT",
+        responsibleRoleLabel: "Participante (Proponente)",
+        readOnlyNotice: "En implementación activa por el Participante (requiere evidencia por cada acción).",
+      };
+    case "DEVUELTA_PARA_AJUSTES":
+      return {
+        canExecute: role === "PARTICIPANT",
+        responsibleRoleLabel: "Participante (Proponente)",
+        readOnlyNotice: "Iniciativa devuelta para ajustes; en espera de corrección del Participante.",
+      };
+    case "PENDIENTE_RESULTADOS":
+      return {
+        canExecute: role === "PARTICIPANT" || (role === "MENTOR" && isAssignedMentor),
+        responsibleRoleLabel: "Participante / Mentor Asignado",
+        readOnlyNotice: "Resultados listos para enviarse a evaluación K3.",
+      };
+    case "POR_EVALUAR":
+      return {
+        canExecute: (role === "MENTOR" && isAssignedMentor) || role === "COORDINATOR" || role === "CONSULTANT",
+        responsibleRoleLabel: "Mentor Asignado",
+        readOnlyNotice: "En espera de evaluación K3 y retroalimentación del Mentor asignado.",
+      };
+    case "POR_DOCUMENTAR":
+      return {
+        canExecute: role === "COORDINATOR" || role === "CONSULTANT",
+        responsibleRoleLabel: "Coordinador de Empresa",
+        readOnlyNotice: "Evaluación K3 aprobada. En espera de documentación final (POE) por el Coordinador.",
+      };
+    case "FINALIZADA":
+      return {
+        canExecute: false,
+        responsibleRoleLabel: "Organización Completa (Mejor Práctica)",
+        readOnlyNotice: "Iniciativa finalizada y estandarizada con POE publicado.",
+      };
+    case "RECHAZADA":
+      return {
+        canExecute: false,
+        responsibleRoleLabel: "Cerrada (Rechazada)",
+        readOnlyNotice: "Iniciativa rechazada en filtro inicial. Consulta la retroalimentación en Observaciones.",
+      };
+    default:
+      return {
+        canExecute: false,
+        responsibleRoleLabel: "-",
+        readOnlyNotice: "Sin acción operacional disponible para tu rol en este estado.",
+      };
+  }
+}
+
+export interface ActionConfirmationConfig {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  variant: "primary" | "success" | "danger" | "accent";
+}
+
+export function getActionConfirmationConfig(
+  action: string,
+  context?: { mentorName?: string; weeksCount?: number; sopCode?: string }
+): ActionConfirmationConfig {
+  switch (action) {
+    case "ENVIAR_A_REVISION":
+      return {
+        title: "Confirmar envío a revisión",
+        message: "¿Seguro de que quiere enviar esta propuesta a revisión técnica?",
+        confirmLabel: "Sí, enviar a revisión",
+        variant: "primary",
+      };
+    case "APROBAR_FILTRO_TECNICO":
+      return {
+        title: "Confirmar aprobación de propuesta",
+        message: "¿Seguro de que quiere aprobar esta propuesta?",
+        confirmLabel: "Sí, aprobar propuesta",
+        variant: "success",
+      };
+    case "RECHAZAR_IDEA":
+      return {
+        title: "Confirmar rechazo de propuesta",
+        message: "¿Seguro de que quiere rechazar esta propuesta? Se enviará su retroalimentación al participante.",
+        confirmLabel: "Sí, rechazar propuesta",
+        variant: "danger",
+      };
+    case "ASIGNAR_MENTOR":
+      return {
+        title: "Confirmar asignación de mentor",
+        message: `¿Seguro de que quiere asignar a ${context?.mentorName || "este mentor"} a esta iniciativa?`,
+        confirmLabel: "Sí, asignar mentor",
+        variant: "primary",
+      };
+    case "VALIDAR_PLAN":
+      return {
+        title: "Confirmar aprobación de plan",
+        message: `¿Seguro de que quiere aprobar este plan de implementación (${context?.weeksCount ?? 6} semanas)?`,
+        confirmLabel: "Sí, validar plan",
+        variant: "success",
+      };
+    case "SOLICITAR_AJUSTE_PLAN":
+      return {
+        title: "Confirmar solicitud de ajuste al plan",
+        message: "¿Seguro de que quiere devolver este plan de trabajo para ajustes del participante?",
+        confirmLabel: "Sí, solicitar ajuste",
+        variant: "danger",
+      };
+    case "NOTIFICAR_TERMINO_OBRA":
+      return {
+        title: "Confirmar término de implementación",
+        message: "¿Seguro de que quiere notificar el término de obra y pasar a resultados?",
+        confirmLabel: "Sí, notificar término",
+        variant: "primary",
+      };
+    case "ENVIAR_A_EVALUACION":
+      return {
+        title: "Confirmar envío a evaluación K3",
+        message: "¿Seguro de que quiere enviar esta iniciativa a evaluación de resultados K3?",
+        confirmLabel: "Sí, enviar a evaluación",
+        variant: "primary",
+      };
+    case "DEVOLVER_EVIDENCIA":
+      return {
+        title: "Confirmar devolución de evidencias",
+        message: "¿Seguro de que quiere devolver estas evidencias y congelar la versión actual (v1.0)?",
+        confirmLabel: "Sí, devolver evidencias",
+        variant: "danger",
+      };
+    case "REMITIR_CORRECCION":
+      return {
+        title: "Confirmar envío de corrección",
+        message: "¿Seguro de que quiere remitir esta corrección para revisión del mentor?",
+        confirmLabel: "Sí, remitir corrección",
+        variant: "accent",
+      };
+    case "APROBAR_EVALUACION_K3":
+      return {
+        title: "Confirmar aprobación de evaluación K3",
+        message: "¿Seguro de que quiere aprobar los resultados K3 y enviar la iniciativa a Por Documentar?",
+        confirmLabel: "Sí, aprobar resultados K3",
+        variant: "success",
+      };
+    case "PUBLICAR_ESTANDAR_POE":
+      return {
+        title: "Confirmar publicación de estándar POE",
+        message: `¿Seguro de que quiere publicar el estándar ${context?.sopCode || "POE"} y finalizar esta iniciativa?`,
+        confirmLabel: "Sí, publicar y finalizar",
+        variant: "accent",
+      };
+    default:
+      return {
+        title: "Confirmar acción",
+        message: "¿Seguro de que quiere ejecutar esta acción?",
+        confirmLabel: "Confirmar",
+        variant: "primary",
+      };
+  }
 }

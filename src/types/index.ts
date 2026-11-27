@@ -64,6 +64,8 @@ export interface Task {
   completedAt?: string;
 }
 
+export type EvidenceMediaType = 'IMAGE' | 'VIDEO' | 'DOCUMENT' | 'TEXT';
+
 export interface Evidence {
   id: string;
   title: string;
@@ -73,6 +75,13 @@ export interface Evidence {
   urlOrDescription: string;
   uploadedBy: string;
   uploadedAt: string;
+  taskId?: string;
+  mediaType?: EvidenceMediaType;
+  fileName?: string;
+  mimeType?: string;
+  fileSize?: number;
+  mediaId?: string;
+  previewUrl?: string;
 }
 
 export interface Gemba5SChecklist {
@@ -93,7 +102,7 @@ export interface MentorFeedback {
   mentorName: string;
   comment: string;
   createdAt: string;
-  type: 'OBSERVACION' | 'APROBACION' | 'DEVOLUCION';
+  type: 'OBSERVACION' | 'APROBACION' | 'DEVOLUCION' | 'RECHAZO' | 'EVALUACION_K3';
 }
 
 export interface StateTransition {
@@ -126,6 +135,7 @@ export interface OrganizationRecord {
   createdAt: string;
   consultantId?: string;
   consultantName?: string;
+  allowMentorInitialApproval?: boolean;
 }
 
 export interface DepartmentRecord {

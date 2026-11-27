@@ -52,10 +52,29 @@ Módulo de dominio probado: [`src/domain/mobileUxEngine.ts`](../src/domain/mobil
 | Criterio SBD | Test Vitest (`tests/mobile_ux.test.ts`) | Test Pytest (`tests/test_kizukai_tdd.py`) | Regla y Contrato Determinista Verificado |
 | :--- | :--- | :--- | :--- |
 | **`CA-MOB-01`** | `TC-MOB-001`, `TC-MOB-002`, `TC-MOB-003` | `test_ca_mob_01_viewport_classification_and_desktop_intangibility` | `classifyViewport(width)`: `< 768` (`MOBILE`), `768..1023` (`TABLET`), `>= 1024` (`DESKTOP`). En `DESKTOP`, `showBottomNav=false, useBottomSheetModals=false, useCardTables=false` (intangibilidad del diseño de escritorio). |
-| **`CA-MOB-02`** | `TC-MOB-004` | `test_ca_mob_02_role_profiles_for_all_5_roles` | `getMobileRoleProfile(role)`: Configura los 5 modos móviles (`Modo Gemba Express`, `Modo Gemba Walk & 5S`, `Modo Triage & Asignación`, `Modo Pulso Ejecutivo`, `Modo Pocket Control & RBAC`). |
+| **`CA-MOB-02`** | `TC-MOB-004` | `test_ca_mob_02_role_profiles_for_all_5_roles` | `getMobileRoleProfile(role)`: Configura los 5 modos móviles (`Modo Gemba Express`, `Modo Gemba Walk & Evaluación`, `Modo Revisión & Asignación`, `Modo Pulso Ejecutivo`, `Modo Pocket Control & RBAC`). |
 | **`CA-MOB-03`** | `TC-MOB-005`, `TC-MOB-006`, `TC-MOB-007` | `test_ca_mob_03_mobile_wizard_3_steps_validation` | `validateMobileWizardStep(step, payload)`: Wizard móvil de 3 pasos para iniciativas K2 sin saturar al operador en Gemba, exigiendo `zero_investment_verified = true` en el Paso 3 salvo borrador (`asDraft = true`). |
-| **`CA-MOB-04`** | `TC-MOB-008`, `TC-MOB-009`, `TC-MOB-010` | `test_ca_mob_04_and_05_mobile_quick_actions_and_rbac_enforcement` | `getMobileQuickActionForInitiative(role, state)`: Acciones de 1 toque en tarjeta móvil / Sticky Thumb-Zone (`REMITIR_CORRECCION_RAPIDA`, `APROBAR_FILTRO_1TAP`, `ASIGNAR_MENTOR_RAPIDO`, `VALIDAR_PLAN_RAPIDO`, `FIRMAR_5S_Y_APROBAR_K3`). |
+| **`CA-MOB-04`** | `TC-MOB-008`, `TC-MOB-009`, `TC-MOB-010` | `test_ca_mob_04_and_05_mobile_quick_actions_and_rbac_enforcement` | `getMobileQuickActionForInitiative(role, state)`: Acciones de 1 toque en tarjeta móvil / Sticky Thumb-Zone (`REMITIR_CORRECCION_RAPIDA`, `APROBAR_FILTRO_1TAP`, `ASIGNAR_MENTOR_RAPIDO`, `VALIDAR_PLAN_RAPIDO`, `EVALUAR_Y_APROBAR_K3`). |
 | **`CA-MOB-05`** | `TC-MOB-007`, `TC-MOB-011` | `test_ca_mob_04_and_05_mobile_quick_actions_and_rbac_enforcement` | Paridad de invariantes Kizukai en móvil y bloqueo estricto de `TECH_ADMIN` (`NINGUNA_ACCION_OPERATIVA`, `isAvailable = false`). |
+
+---
+
+## 5. Suite Feedback de Cliente (Noviembre 2026) — `tests/client_feedback_2026.test.ts`
+
+Documentación funcional completa en [`docs/HU_FEEDBACK_CLIENTE.md`](./HU_FEEDBACK_CLIENTE.md).
+
+| ID Test | Historia | Validación TDD |
+| :--- | :--- | :--- |
+| `TC-CF-001` | `HU-CF-01` | `PARTICIPANT` bloqueado (RBAC) de `APROBAR_FILTRO_TECNICO`, `RECHAZAR_IDEA`, `ASIGNAR_MENTOR`, `VALIDAR_PLAN`, `SOLICITAR_AJUSTE_PLAN`, `DEVOLVER_EVIDENCIA`, `APROBAR_EVALUACION_K3`, `PUBLICAR_ESTANDAR_POE` y sin botones operativos en tarjetas de acción. |
+| `TC-CF-002` | `HU-CF-02` | Bandeja y operaciones de `MENTOR` aisladas estrictamente a iniciativas con `mentorId === currentUser.id`. |
+| `TC-CF-003` | `HU-CF-03` | Política por empresa `allowMentorInitialApproval`: bloquea a `MENTOR` en `POR_APROBAR` cuando es `false` y lo habilita cuando es `true`. |
+| `TC-CF-004` | `HU-CF-04` | Ajuste de plan (`SOLICITAR_AJUSTE_PLAN`) guarda `returnTargetStateId = 'PENDIENTE_PLAN_IMPLEMENTACION'` y `REMITIR_CORRECCION` restaura exactamente `PENDIENTE_PLAN_IMPLEMENTACION` (nunca `PENDIENTE_RESULTADOS`), manteniendo visibilidad para mentor y participante. |
+| `TC-CF-005` | `HU-CF-05` | `RECHAZAR_IDEA` exige retroalimentación obligatoria $\ge 20$ caracteres y la registra en `feedbackList` y `transitionHistory`. |
+| `TC-CF-006` | `HU-CF-06` | `APROBAR_EVALUACION_K3` no requiere `checklist5s`, pero exige dictamen del mentor $\ge 20$ caracteres y lo guarda en `feedbackList` + `transitionHistory`. |
+| `TC-CF-007` | `HU-CF-08` | Bandeja del Participante incluye `POR_APROBAR` y `POR_DOCUMENTAR` en "Pendientes de Revisión". |
+| `TC-CF-008` | `HU-CF-09` | Bandeja del Mentor incluye pestaña `Finalizadas` a su cargo y elimina `Auditorías 5S`; Bandeja del Coordinador incluye pestaña dedicada `Por documentar`. |
+| `TC-CF-009` | `HU-CF-10` | Plan de trabajo híbrido permite agregar/editar/eliminar tareas dentro de semanas 1–8 y bloquea semanas > 8. |
+| `TC-CF-010` | `HU-CF-11` | `NOTIFICAR_TERMINO_OBRA` bloquea si alguna tarea del plan carece de evidencia `ACTIVA` vinculada (`taskId`), y permite multimedia (`IMAGE`, `VIDEO`, `DOCUMENT`). |
 
 ---
 
